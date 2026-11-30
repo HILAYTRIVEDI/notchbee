@@ -71,6 +71,7 @@ struct AppearanceSettingsPage: View {
         SettingsPage(title: "Appearance", subtitle: "Customize the notch and thread view.") {
             SettingsSection(title: "Notch") {
                 NotchAppearancePicker()
+                AppToggleRow(key: ProviderUsageHeadline.defaultsKey, title: "Show usage in the notch", defaultValue: true)
             }
             SettingsSection(title: "Thread view") {
                 AppToggleRow(key: "showTimestamps", title: "Show message times",
@@ -87,14 +88,39 @@ struct AppearanceSettingsPage: View {
 }
 
 struct NotificationSettingsPage: View {
+    let sendTest: () async -> SystemNotifications.TestResult
+    @State private var testResult: SystemNotifications.TestResult?
+    @State private var testing = false
+
     var body: some View {
-        SettingsPage(title: "Notifications", subtitle: "Sounds for the moments that need you.") {
+        SettingsPage(title: "Notifications", subtitle: "Alerts and sounds for agent activity.") {
+            SettingsSection(title: "System notifications", footer: "Banners appear when the notch isn’t showing the event.") {
+                AppToggleRow(key: ThreadNotificationKind.approval.settingsKey, title: "Approval needed", defaultValue: true)
+                AppToggleRow(key: ThreadNotificationKind.input.settingsKey, title: "Question asked", defaultValue: true)
+                AppToggleRow(key: ThreadNotificationKind.completion.settingsKey, title: "Session finished", defaultValue: true)
+                AppToggleRow(key: ThreadNotificationKind.failure.settingsKey, title: "Session failed", defaultValue: true)
+            }
+            SettingsSection {
+                SettingsRow(title: "Test notification", help: testResult?.message, showsDivider: false) {
+                    if testResult == .blocked {
+                        Button("Open System Settings", action: SystemNotifications.openSystemSettings)
+                    }
+                    Button("Send Test") {
+                        testing = true
+                        Task {
+                            testResult = await sendTest()
+                            testing = false
+                        }
+                    }
+                    .disabled(testing)
+                }
+            }
             SettingsSection(title: "Sounds") {
-                AppToggleRow(key: "soundOnComplete", title: "Thread finished",
-                             help: "Play a sound when a running thread completes.")
-                AppToggleRow(key: "soundOnApproval", title: "Approval needed",
+                AppToggleRow(key: "soundOnApproval", title: "Approval needed or question asked",
                              help: "Play a sound when an agent asks for permission.")
-                AppToggleRow(key: "soundOnError", title: "Thread failed")
+                AppToggleRow(key: "soundOnComplete", title: "Session finished",
+                             help: "Play a sound when a running session completes.")
+                AppToggleRow(key: "soundOnError", title: "Session failed")
             }
         }
     }

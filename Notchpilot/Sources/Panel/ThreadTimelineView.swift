@@ -202,12 +202,18 @@ private struct UserMessageView: View {
             HStack(spacing: 0) {
                 Spacer(minLength: 44)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: entry.text)
-                        .font(.system(size: T3.body))
-                        .foregroundStyle(T3.foreground)
-                        .lineLimit(folded && !expanded ? 8 : nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    ForEach(entry.attachments) { attachment in
+                        AttachmentChip(attachment: attachment)
+                    }
+                    if !entry.text.isEmpty, entry.attachments.isEmpty ||
+                        entry.text != ComposerAttachment.prompt("", hasAttachments: true) {
+                        Text(verbatim: entry.text)
+                            .font(.system(size: T3.body))
+                            .foregroundStyle(T3.foreground)
+                            .lineLimit(folded && !expanded ? 8 : nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
                     if folded {
                         Button(expanded ? "Show less" : "Show more") {
                             withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }

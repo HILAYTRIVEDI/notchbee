@@ -2,6 +2,23 @@
 
 Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.1.0 — 2026-11-30
+
+### Added
+
+- Attachments in the composer: drag files onto the notch, paste an image or files copied in Finder with ⌘V, or use the paperclip. Attachments work for new sessions and replies, and sent attachments show in the thread.
+- macOS notifications when an agent needs approval, asks a question, finishes or fails while the notch alert isn't visible, for example behind a full-screen app. Approval banners show the tool and a command preview. The **Approve** button requires authentication. Each event type can be turned off in **Settings → Notifications**, which also has a **Send Test** button.
+- Usage in the notch: one pill per provider with the percentage left on its tightest subscription limit. Hover for Session and Weekly bars with reset times; click to open **Settings → Usage**.
+
+### Changed
+
+- Provider spend budgets, such as Claude's extra-usage budget, are shown separately from subscription limits on the Usage page.
+- The Sounds settings say "session" instead of "thread", matching the rest of the app.
+
+### Fixed
+
+- **Settings → Notifications** explains when macOS has blocked notifications and links to System Settings.
+
 ## 1.0.1 — 2026-11-26
 
 ### Changed

@@ -4,7 +4,9 @@ import Foundation
 public protocol AgentBackend: AnyObject {
     func startSession(title: String, providerInstanceId: String, model: String) async throws -> String
     func startSession(title: String, inProjectOf sessionId: String?, prompt: String) async throws
-    func sendPrompt(sessionId: String, text: String) async throws
+    func sendPrompt(sessionId: String, text: String, attachments: [ComposerAttachment]) async throws
+    var supportsAttachmentUploads: Bool { get }
+    var fileAttachmentLimit: Int? { get }
     func cleanTranscript(_ transcript: String, options: SpeechCleanupOptions) async throws -> String
     func runDictationPrompt(_ prompt: String, target: DictationAgentTarget) async throws -> String
     func approve(requestId: String, threadId: String) async throws
@@ -19,6 +21,11 @@ public protocol AgentBackend: AnyObject {
 }
 
 public extension AgentBackend {
+    func sendPrompt(sessionId: String, text: String) async throws {
+        try await sendPrompt(sessionId: sessionId, text: text, attachments: [])
+    }
+
+
     func setSessionDetailsVisible(_ visible: Bool, sessionId: String) {}
 }
 

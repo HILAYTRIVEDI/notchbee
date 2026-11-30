@@ -8,6 +8,8 @@ struct NotchView: View {
     let layout: NotchLayout
     let voice: VoiceController
     let presentation: NotchPresentation
+    let usage: UsageModel
+    let usagePopover: UsagePopover
     let present: (CGPath, Bool) -> Void
     let updateShortcuts: () -> Void
     let respond: (ApprovalRequest, ApprovalDecision) -> Void
@@ -17,6 +19,7 @@ struct NotchView: View {
     let collapse: () -> Void
     let endEditing: () -> Void
     let chooseFolder: @MainActor () async -> URL?
+    let chooseFiles: @MainActor (Bool) async -> [URL]
     let chooseBackend: (String) -> Void
     let showHotkeyRecorder: () -> Void
     let retryConnection: () -> Void
@@ -30,6 +33,7 @@ struct NotchView: View {
     @State private var launchesAtLogin = SMAppService.mainApp.status == .enabled
     @State private var approvalHeight: CGFloat = 54
     @AppStorage(NotchAppearance.defaultsKey) private var appearance = NotchAppearance.glass
+    @AppStorage(ProviderUsageHeadline.defaultsKey) private var showUsage = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var island
     @Namespace private var tabs
@@ -40,6 +44,11 @@ struct NotchView: View {
     @State private var filter: SessionFilter = .active
     @State private var drafts: [String: String] = [:]
     @State private var newPrompt = ""
+    @State private var newAttachments: [ComposerAttachment] = []
+    @State private var replyAttachments: [String: [ComposerAttachment]] = [:]
+    #if DEBUG
+    @State private var seededDemoAttachmentThread: String?
+    #endif
     @AppStorage("defaultProject") private var defaultProject = ""
     @State private var projectID = ""
     @State private var pickedProjectID: String?
@@ -92,6 +101,27 @@ struct NotchView: View {
     private var relevantSession: SessionSummary? { NotchPresentation.relevantSession(in: snapshot) }
     private var previewSession: SessionSummary? { layer == .hover ? relevantSession : nil }
     private var isExpanded: Bool { layer == .workspace || layer == .voice }
+
+    private var usageRefresh: Int? {
+        guard showUsage, connected, layer == .workspace || layer == .hover else { return nil }
+        return snapshot.settingsRevision
+    }
+
+    @ViewBuilder private var usagePills: some View {
+        if showUsage && connected {
+            let preferred: String? = if layer == .workspace, snapshot.panelTab == .new, !providerID.isEmpty {
+                providerID
+            } else if isThread, let session {
+                session.providerInstanceId
+            } else if let active = relevantSession, active.status == .running || active.pendingRuntimeRequest != nil {
+                active.providerInstanceId
+            } else {
+                nil
+            }
+            UsagePills(usage: usage, popover: usagePopover, activeID: preferred, dimInactive: isThread && preferred != nil)
+                .equatable()
+        }
+    }
     private var pullDown: some Gesture {
         DragGesture(minimumDistance: 12)
             .onEnded { gesture in
@@ -255,6 +285,9 @@ struct NotchView: View {
                 presentation.setPreviewSession(nil)
             }
         return panel
+            .task(id: usageRefresh) {
+                if usageRefresh != nil { await usage.updateNotchUsage() }
+            }
             .onChange(of: snapshot.panelTab) {
                 resetControls()
                 if snapshot.panelTab == .new {
@@ -306,7 +339,16 @@ struct NotchView: View {
         }
         subscribedThreadID = details.id
         // A hovered thread was already subscribed, but the workspace still needs its full snapshot.
-        if let id = details.id { backend()?.setSessionDetailsVisible(true, sessionId: id) }
+        if let id = details.id {
+            #if DEBUG
+            if !details.preview, seededDemoAttachmentThread != id,
+               let items = (backend() as? FakeBackend)?.demoDraftAttachments(for: id) {
+                seededDemoAttachmentThread = id
+                replyAttachments[id] = items
+            }
+            #endif
+            backend()?.setSessionDetailsVisible(true, sessionId: id)
+        }
     }
 
     private func showWorkspace(preferred id: String?) {
@@ -479,6 +521,7 @@ struct NotchView: View {
                         hoverRow(session, preview: index == 0 ? topSummary : nil)
                     }
                     HStack(spacing: 6) {
+                        usagePills
                         Spacer(minLength: 0)
                         PanelPillButton(title: "All sessions", style: .quiet) { showWorkspace(preferred: nil) }
                         openFolderButton
@@ -515,10 +558,10 @@ struct NotchView: View {
                 if ready {
                     Text(snapshot.sessions.isEmpty ? "Start one from here" : "Nothing needs you")
                         .font(.system(size: 11)).foregroundStyle(T3.faint).lineLimit(1)
-                        .fixedSize()
                 }
             }
             Spacer(minLength: 8)
+            usagePills
             HStack(spacing: 6) {
                 if !snapshot.sessions.isEmpty {
                     PanelPillButton(title: "All sessions", style: .quiet) { showWorkspace(preferred: nil) }
@@ -661,6 +704,7 @@ struct NotchView: View {
             Spacer(minLength: 2)
             let status = NotchPresentation.panelStatus(in: snapshot)
             if status.tone != .idle { PanelStatusLabel(status: status) }
+            usagePills.padding(.leading, status.tone == .idle ? 0 : 4)
             PanelIconButton(icon: "gearshape", help: "Settings (⌘,)", action: showHotkeyRecorder)
                 .accessibilityLabel("Settings")
             Button(action: collapse) {
@@ -719,11 +763,15 @@ struct NotchView: View {
                         if !threadProviders(for: session).isEmpty {
                             threadModelMenu(session).padding(.top, 4).padding(.horizontal, 2)
                         }
+                        let files = Binding(get: { replyAttachments[session.id, default: []] },
+                                            set: { replyAttachments[session.id] = $0 })
                         PromptComposer(text: draft, placeholder: "Reply to this thread…", enabled: connected,
                                        busy: busy, button: "Send", voice: voice,
                                        focusRequest: replyThreadID == session.id ? replyFocus : nil,
                                        commands: threadProvider(for: session)?.commands ?? [],
-                                       stop: session.status == .running ? { mutate(session.id, .stop) } : nil) {
+                                       stop: session.status == .running ? { mutate(session.id, .stop) } : nil,
+                                       attachments: files, supportsUploads: backend()?.supportsAttachmentUploads == true,
+                                       fileLimit: backend()?.fileAttachmentLimit, chooseFiles: chooseFiles) {
                             send(session.id)
                         }
                     }
@@ -741,7 +789,8 @@ struct NotchView: View {
                 PromptComposer(text: $newPrompt, placeholder: "What should we build?", placeholders: Self.promptIdeas,
                                enabled: true, busy: launching, button: "Start session", voice: voice,
                                validatesOnSubmit: true, focusRequest: newFocus, commands: provider?.commands ?? [],
-                               submit: launch)
+                               attachments: $newAttachments, supportsUploads: backend()?.supportsAttachmentUploads == true,
+                               fileLimit: backend()?.fileAttachmentLimit, chooseFiles: chooseFiles, submit: launch)
             default: EmptyView()
             }
         }
@@ -994,7 +1043,11 @@ struct NotchView: View {
         let providers = threadProviders(for: session)
         let current = session.modelSelection
         let currentProvider = threadProvider(for: session)
-        let modelName = currentProvider?.models.first { $0.id == current?.model }?.name ?? current?.model ?? "Choose model"
+        let providerID = current?.instanceId ?? session.providerInstanceId
+        let providerName = currentProvider?.name ?? (providerID.isEmpty ? nil : ProviderBrand.label(instanceID: providerID))
+        let modelName = currentProvider?.models.first { $0.id == current?.model }?.name ?? current?.model
+        let labelParts = [providerName, modelName].compactMap { $0 }.filter { !$0.isEmpty }
+        let label = labelParts.isEmpty ? "Choose model" : labelParts.joined(separator: " · ")
         let running = session.status == .running
         let ordered = providers.sorted { a, b in (a.id == currentProvider?.id ? 0 : 1) < (b.id == currentProvider?.id ? 0 : 1) }
         return HStack(spacing: 6) {
@@ -1017,10 +1070,7 @@ struct NotchView: View {
                     Image(systemName: "sparkles")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(T3.link.opacity(0.85))
-                    if let currentProvider {
-                        Text(currentProvider.name).foregroundStyle(T3.muted)
-                    }
-                    Text(modelName).foregroundStyle(T3.foreground).truncationMode(.middle)
+                    Text(label).foregroundStyle(T3.foreground).truncationMode(.middle)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(T3.faint)
@@ -1039,7 +1089,7 @@ struct NotchView: View {
             .disabled(!connected || busy || running)
             .opacity(running ? 0.55 : 1)
             .help(running ? "Change the model after this turn finishes" : "Model for the next message")
-            .accessibilityLabel("Model: \(modelName)")
+            .accessibilityLabel("Model: \(label)")
             Spacer(minLength: 0)
         }
     }
@@ -1176,6 +1226,7 @@ struct NotchView: View {
         .onChange(of: modelID) { launchInputChanged() }
         .onChange(of: runtimeMode) { launchInputChanged() }
         .onChange(of: newPrompt) { launchInputChanged() }
+        .onChange(of: newAttachments) { launchInputChanged() }
     }
 
     private var noProvidersMessage: String {
@@ -1266,7 +1317,7 @@ struct NotchView: View {
                 }
             }
             HStack(spacing: 8) {
-                if ready, let hint = UsageHint.make(from: provider?.usage?.windows ?? []) {
+                if ready, let hint = UsageHint.make(from: provider?.usage?.limitWindows ?? []) {
                     UsageHintChip(hint: hint)
                 }
                 Spacer(minLength: 4)
@@ -1386,17 +1437,19 @@ struct NotchView: View {
         guard let provider else { return "Choose a provider." }
         guard provider.models.contains(where: { $0.id == modelID }) else { return "Choose a model." }
         guard provider.runtimeModes.contains(runtimeMode) else { return "Choose a supported runtime mode." }
-        guard !newPrompt.trimmed.isEmpty else { return "Enter a first prompt." }
+        guard !newPrompt.trimmed.isEmpty || !newAttachments.isEmpty else { return "Enter a first prompt." }
         return nil
     }
 
     private func send(_ id: String) {
         let text = drafts[id, default: ""]
-        guard session?.id == id, session?.isArchived == false, !text.trimmed.isEmpty else { return }
+        let attachments = replyAttachments[id, default: []]
+        guard session?.id == id, session?.isArchived == false, !text.trimmed.isEmpty || !attachments.isEmpty else { return }
         perform { backend in
-            try await backend.sendPrompt(sessionId: id, text: text)
+            try await backend.sendPrompt(sessionId: id, text: text, attachments: attachments)
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
             if drafts[id] == text { drafts[id] = nil }
+            if replyAttachments[id] == attachments { replyAttachments[id] = nil }
         }
     }
 
@@ -1417,7 +1470,7 @@ struct NotchView: View {
             selection = .init(instanceId: providerID, model: modelID)
         }
         let request = ThreadLaunch(projectID: projectID.isEmpty ? nil : projectID, modelSelection: selection,
-                                   runtimeMode: runtimeMode, prompt: newPrompt, ids: launchIDs)
+                                   runtimeMode: runtimeMode, prompt: newPrompt, attachments: newAttachments, ids: launchIDs)
         launchError = nil
         launching = true
         endEditing()
@@ -1427,6 +1480,7 @@ struct NotchView: View {
                 let id = try await backend.launchThread(request)
                 NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
                 if newPrompt == request.prompt { newPrompt = "" }
+                if newAttachments == request.attachments { newAttachments = [] }
                 launchIDs = .init()
                 guard self.backend() === backend else {
                     launchError = "Thread created. Reconnect to its backend to open it."

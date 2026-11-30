@@ -1,5 +1,8 @@
 import NotchpilotCore
 import Foundation
+#if DEBUG
+import AppKit
+#endif
 
 @MainActor
 final class FakeBackend: AgentBackend {
@@ -52,12 +55,15 @@ final class FakeBackend: AgentBackend {
         try await sendPrompt(sessionId: session.id, text: prompt)
     }
 
-    func sendPrompt(sessionId: String, text: String) async throws {
+    var supportsAttachmentUploads: Bool { true }
+    var fileAttachmentLimit: Int? { ComposerAttachment.fileLimit }
+
+    func sendPrompt(sessionId: String, text: String, attachments: [ComposerAttachment]) async throws {
         guard var session = sessions[sessionId] else { throw BackendError.unknownSession }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !attachments.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw BackendError.emptyPrompt
         }
-        append(text, kind: .user, to: sessionId)
+        append(text, kind: .user, to: sessionId, attachments: attachments.map { $0.metadata(id: $0.id) })
         session.lastActivity = .now
         session.status = .running
         emit(.sessionUpdated(session))
@@ -76,22 +82,51 @@ final class FakeBackend: AgentBackend {
         }
     }
 
+    var demoUsageProviders: [ProviderSettings] {
+        let now = Date.now
+        func provider(_ id: String, name: String, windows: [UsageWindow]) -> ProviderSettings {
+            var provider = ProviderSettings(id: id, name: name, driver: id, enabled: true, installed: true,
+                                            auth: "authenticated", models: [], defaultModel: nil, canInstall: false,
+                                            documentationURL: nil)
+            provider.usage = .init(checkedAt: now.addingTimeInterval(-120), windows: windows)
+            return provider
+        }
+        return [
+            provider("claudeAgent", name: "Claude", windows: [
+                .init(id: "five_hour", kind: .session, label: "Session", usedPercent: 15,
+                      resetsAt: now.addingTimeInterval(1_950), windowDurationMins: 300),
+                .init(id: "seven_day", kind: .weekly, label: "Weekly", usedPercent: 27,
+                      resetsAt: now.addingTimeInterval(172_800), windowDurationMins: 10_080),
+                .init(id: "monthly_spend", kind: .monthly, label: "Monthly spend", usedPercent: 100),
+            ]),
+            provider("codex", name: "Codex", windows: [
+                .init(id: "session", kind: .session, label: "Session", usedPercent: 52,
+                      resetsAt: now.addingTimeInterval(6_300), windowDurationMins: 300),
+                .init(id: "weekly", kind: .weekly, label: "Weekly", usedPercent: 41,
+                      resetsAt: now.addingTimeInterval(345_600), windowDurationMins: 10_080),
+            ]),
+        ]
+    }
+
     func providerCatalog(projectID: String?) async throws -> ThreadProviderCatalog {
-        .init(providers: [.init(id: "demo", name: "Demo",
-                               models: [.init(id: "demo", name: "Demo Model"), .init(id: "demo-fast", name: "Demo Fast")],
-                               runtimeModes: [.approvalRequired],
-                               commands: [.init(kind: .command, name: "review", detail: "Review the current changes"),
-                                          .init(kind: .skill, name: "explain", detail: "Explain the selected code")])],
-              defaultSelection: .init(instanceId: "demo", model: "demo"))
+        let providers = demoUsageProviders.map { provider in
+            ThreadProvider(id: provider.id, name: provider.name,
+                           models: [.init(id: "demo", name: provider.driver == "claudeAgent" ? "Sonnet" : "Demo Model"),
+                                    .init(id: "demo-fast", name: "Demo Fast")],
+                           runtimeModes: [.approvalRequired], usage: provider.usage,
+                           commands: [.init(kind: .command, name: "review", detail: "Review the current changes"),
+                                      .init(kind: .skill, name: "explain", detail: "Explain the selected code")])
+        }
+        return .init(providers: providers, defaultSelection: .init(instanceId: "claudeAgent", model: "demo"))
     }
 
     func launchThread(_ request: ThreadLaunch) async throws -> String {
         let id = request.ids.thread
         guard sessions[id] == nil else { return id }
-        var session = SessionSummary(id: id, title: String(request.prompt.prefix(80)), providerInstanceId: "Demo", status: .idle)
+        var session = SessionSummary(id: id, title: request.prompt.isEmpty ? "New thread" : String(request.prompt.prefix(80)), providerInstanceId: request.modelSelection.instanceId, status: .idle)
         session.project = "\(Product.name) Demo"
         emit(.sessionUpdated(session))
-        try await sendPrompt(sessionId: id, text: request.prompt)
+        try await sendPrompt(sessionId: id, text: request.prompt, attachments: request.attachments)
         return id
     }
 
@@ -116,9 +151,11 @@ final class FakeBackend: AgentBackend {
         emit(.sessionUpdated(session))
     }
 
-    private func append(_ text: String, kind: ConversationEntry.Kind, to sessionID: String) {
+    private func append(_ text: String, kind: ConversationEntry.Kind, to sessionID: String,
+                        attachments: [ChatAttachment] = []) {
         let entry = ConversationEntry(id: UUID().uuidString, kind: kind, text: text,
-                                      timestamp: Date.now.formatted(.iso8601.time(includingFractionalSeconds: true)))
+                                      timestamp: Date.now.formatted(.iso8601.time(includingFractionalSeconds: true)),
+                                      attachments: attachments)
         conversations[sessionID, default: []].append(entry)
         if visibleDetails.contains(sessionID) { emit(.conversationEntry(sessionID: sessionID, entry: entry)) }
     }
@@ -229,11 +266,57 @@ final class FakeBackend: AgentBackend {
     }
 
     /// A rich, offline thread used to review the timeline renderer. Never talks to a real engine.
-    func showRichDemo() {
+    private static let attachmentDemoImage = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAFAAAAAwCAIAAAAJh2qgAAAA2ElEQVR4nO3WwQmEMBCF4TSyYAfeLWt7sAt7dQUXkZhgEmdi8ubBf/DiMB8SjPsMk6nc6xsQTDDBBBNMMMFmIhg9gtEzBJ6XdcsKeNeaAB/UrXH6goM9LTL4Sn0TfN5mr462KviKjKVErQdOpz6Re+8GtergICO2SgE+a74uOHePLHyslMkq4GJnsTx9oDD4yVfN9ZdNkASrUqUSA3ehlQH3QhUAa5/YtsDdUf9gvTtNmzm9O02bBcCyP/rWcscTPNUHnwND3oOBIxg9gtEjGD2C0SMYPXPgH1TfAB7nc/3JAAAAAElFTkSuQmCC"
+    )!
+    private static let attachmentDemoFiles: [ComposerAttachment] = {
+        let notes = Data("Review the build chart before publishing.".utf8)
+        return [
+            .init(name: "build-chart.png", mimeType: "image/png",
+                  sizeBytes: attachmentDemoImage.count, contents: .data(attachmentDemoImage)),
+            .init(name: "release-notes.md", mimeType: "text/markdown",
+                  sizeBytes: notes.count, contents: .data(notes)),
+        ]
+    }()
+    private static let attachmentDemoThumbnail = NSImage(data: attachmentDemoImage)
+    private var attachmentDemoThreadID: String?
+
+    func demoDraftAttachments(for id: String) -> [ComposerAttachment]? {
+        attachmentDemoThreadID == id ? Self.attachmentDemoFiles : nil
+    }
+
+    static func demoThumbnail(for attachment: ComposerAttachment) -> NSImage? {
+        attachment.id == attachmentDemoFiles.first?.id ? attachmentDemoThumbnail : nil
+    }
+
+    func showNotificationDemo(_ kind: ThreadNotificationKind) -> AppEvent {
+        feed.stop()
+        emit(.demoReset)
+        var session = Self.demoSessions[0]
+        emit(.sessionUpdated(session))
+        let event: AppEvent
+        switch kind {
+        case .approval: event = .approvalRequested(Self.demoApprovals[0])
+        case .input: event = .userInputRequested(Self.demoUserInput)
+        case .completion: event = .sessionCompleted(sessionId: session.id)
+        case .failure:
+            session.status = .failed
+            session.error = "The demo build failed."
+            event = .sessionUpdated(session)
+        }
+        emit(event)
+        return event
+    }
+
+    func showRichDemo(withAttachments: Bool = false) {
         feed.stop()
         emit(.demoReset)
         Self.demoSessions.forEach { emit(.sessionUpdated($0)) }
         let id = Self.demoSessions[0].id
+        attachmentDemoThreadID = withAttachments ? id : nil
+        let sentAttachments = (demoDraftAttachments(for: id) ?? []).map {
+            $0.metadata(id: "demo-sent-\($0.id)")
+        }
         let base = Date.now.addingTimeInterval(-600)
         func at(_ seconds: Double) -> String {
             base.addingTimeInterval(seconds).formatted(.iso8601.time(includingFractionalSeconds: true))
@@ -285,7 +368,9 @@ final class FakeBackend: AgentBackend {
                 .init(text: "Undo toast", status: "running"), .init(text: "Keyboard shortcut", status: "pending")])),
             .init(id: "message:a1", kind: .assistant, text: answer, timestamp: at(60)),
             .init(id: "error1", kind: .error, text: "Rate limit reached for gpt-5. Retrying in 20s.", timestamp: at(70)),
-            .init(id: "message:u2", kind: .user, text: "Looks right. Ship it.", timestamp: at(80))
+            .init(id: "message:u2", kind: .user,
+                  text: withAttachments ? "Here are the build chart and release notes." : "Looks right. Ship it.",
+                  timestamp: at(80), attachments: sentAttachments)
         ]
         emit(.openThread(id))
         emit(.conversationSnapshot(sessionID: id, entries: conversations[id] ?? []))
@@ -366,6 +451,9 @@ final class FakeBackend: AgentBackend {
             pendingApprovals = pendingApprovals.filter { $0.value.threadId != sessionId }
             pendingInputs = pendingInputs.filter { $0.value.threadId != sessionId }
         case .demoReset:
+            #if DEBUG
+            attachmentDemoThreadID = nil
+            #endif
             sessions.removeAll()
             conversations.removeAll()
             visibleDetails.removeAll()
@@ -381,15 +469,16 @@ final class FakeBackend: AgentBackend {
     }
 
     private static let demoSessions = [
-        SessionSummary(id: "frontend", title: "Frontend build", providerInstanceId: "Claude", status: .running),
-        SessionSummary(id: "api", title: "API server", providerInstanceId: "Codex", status: .running),
-        SessionSummary(id: "database", title: "Database migration", providerInstanceId: "Claude", status: .running),
-        SessionSummary(id: "docs", title: "Understand Notch Version Zero PDF", providerInstanceId: "Codex", status: .idle)
+        SessionSummary(id: "frontend", title: "Frontend build", providerInstanceId: "claudeAgent", status: .running),
+        SessionSummary(id: "api", title: "API server", providerInstanceId: "codex", status: .running),
+        SessionSummary(id: "database", title: "Database migration", providerInstanceId: "claudeAgent", status: .running),
+        SessionSummary(id: "docs", title: "Understand Notch Version Zero PDF", providerInstanceId: "codex", status: .idle)
     ].map { session in
         var session = session
         session.project = "\(Product.name) Demo"
         session.projectID = "demo"
         session.workspacePath = FakeRepository.path
+        session.modelSelection = .init(instanceId: session.providerInstanceId, model: "demo")
         if session.id == "docs" { session.updatedAt = Date.now.addingTimeInterval(-7_200) }
         return session
     }

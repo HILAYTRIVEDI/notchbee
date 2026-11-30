@@ -41,6 +41,18 @@ public struct UsageWindow: Decodable, Equatable, Sendable, Identifiable {
     /// "NN% left", rounded and clamped like T3's limit bars.
     public var remainingPercent: Int { Int((100 - min(100, max(0, usedPercent))).rounded()) }
 
+    public var isSpendBudget: Bool {
+        id == "monthly_spend" ||
+            (resetsAt == nil && windowDurationMins == nil && label.localizedCaseInsensitiveContains("spend"))
+    }
+
+    public var limitLevel: UsageHint.Level {
+        let percent = 100 - min(100, max(0, usedPercent))
+        if percent < 10 { return .critical }
+        if percent < 25 { return .low }
+        return .normal
+    }
+
     /// Share of the window that has already elapsed, when the reset time and window length are known.
     public func elapsedShare(now: Date) -> Double? {
         guard let resetsAt, let minutes = windowDurationMins, minutes > 0 else { return nil }
@@ -111,6 +123,8 @@ public struct ProviderUsageLimits: Decodable, Equatable, Sendable {
     }
 
     public var sortedWindows: [UsageWindow] { UsageWindow.sorted(windows) }
+    public var limitWindows: [UsageWindow] { sortedWindows.filter { $0.usedPercent.isFinite && !$0.isSpendBudget } }
+    public var budgetWindows: [UsageWindow] { sortedWindows.filter { $0.usedPercent.isFinite && $0.isSpendBudget } }
 }
 
 /// The compact "17% weekly left" hint shown next to the model picker.
@@ -134,7 +148,40 @@ public struct UsageHint: Equatable, Sendable {
         case .session: "session"
         case .other: window.label.lowercased()
         }
-        return UsageHint(text: "\(remaining)% \(name) left", level: remaining < 5 ? .critical : remaining < 20 ? .low : .normal)
+        return UsageHint(text: "\(remaining)% \(name) left", level: window.limitLevel)
+    }
+}
+
+/// The tightest resetting subscription window for one enabled provider.
+public struct ProviderUsageHeadline: Equatable, Identifiable, Sendable {
+    public static let defaultsKey = "showUsageLimitRing"
+    public static let staleInterval: TimeInterval = 15 * 60
+
+    public let id: String
+    public let name: String
+    public let driver: String
+    public let accentColor: String?
+    public let window: UsageWindow
+    public let windows: [UsageWindow]
+    public let budgets: [UsageWindow]
+    public let checkedAt: Date
+
+    public var remainingShare: Double { 1 - min(100, max(0, window.usedPercent)) / 100 }
+
+    public static func make(from providers: [ProviderSettings], loadedAt: Date) -> [Self] {
+        providers.compactMap { provider in
+            guard provider.enabled, let usage = provider.usage else { return nil }
+            let windows = usage.limitWindows.filter { $0.resetsAt != nil }
+            let candidates = windows.filter { $0.kind != .other }
+            guard let window = candidates.max(by: { $0.usedPercent < $1.usedPercent }) else { return nil }
+            return .init(id: provider.id, name: provider.name, driver: provider.driver, accentColor: provider.accentColor,
+                         window: window, windows: windows, budgets: usage.budgetWindows, checkedAt: usage.checkedAt ?? loadedAt)
+        }
+    }
+
+    public static func ordered(_ headlines: [Self], activeID: String?) -> [Self] {
+        guard let activeID, let active = headlines.first(where: { $0.id == activeID }) else { return headlines }
+        return [active] + headlines.filter { $0.id != activeID }
     }
 }
 

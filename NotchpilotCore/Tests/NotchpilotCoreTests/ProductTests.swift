@@ -9,6 +9,13 @@ struct ProductTests {
         #expect(Product.displayText("AT3 T30 other") == "AT3 T30 other")
     }
 
+    @Test func notificationTitlesRebrandOnlyWholeWords() {
+        let identifiers = "Fix test3 and draft3 in T3Client"
+        #expect(Product.notificationText(identifiers) == identifiers)
+        #expect(Product.notificationText("Open t3, T3 Code or `T3`.") ==
+                "Open Notchbee, Notchbee or `Notchbee`.")
+    }
+
     @Test func preservesTechnicalSpansInServerProse() {
         let technical = "https://example.com/T3 /tmp/T3 ~/.t3 relative/T3 `t3 serve` ```\nT3 Code\n```"
         #expect(Product.displayText("T3 Code reported \(technical)") == "\(Product.name) reported \(technical)")

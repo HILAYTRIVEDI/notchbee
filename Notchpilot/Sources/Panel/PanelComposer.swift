@@ -19,6 +19,8 @@ struct PanelComposer: NSViewRepresentable {
     var drawsPlaceholder = true
     /// Lets an open suggestion menu take arrow, Return, Tab and Escape before the editor does.
     var commandKeys: ((PanelTextView.CommandKey) -> Bool)? = nil
+    var receiveFiles: (([URL]) -> Void)?
+    var receiveImage: ((ComposerAttachment) -> Void)?
     let submit: () -> Void
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -62,6 +64,13 @@ struct PanelComposer: NSViewRepresentable {
         if !editor.isDictating, editor.string != text { editor.string = text }
         context.coordinator.reportHeight()
         editor.submit = submit
+        editor.receiveFiles = receiveFiles
+        editor.receiveImage = receiveImage
+        var attachmentTypes: [NSPasteboard.PasteboardType] = receiveFiles == nil ? [] : [.fileURL]
+        if receiveImage != nil { attachmentTypes += ComposerAttachmentIntake.imagePasteboardTypes }
+        let registered = editor.registeredDraggedTypes
+        let missing = attachmentTypes.filter { !registered.contains($0) }
+        if !missing.isEmpty { editor.registerForDraggedTypes(registered + missing) }
         editor.commandKeys = commandKeys
         editor.multiline = multiline
         editor.setAccessibilityLabel(placeholder)
@@ -125,6 +134,10 @@ struct PromptComposer: View {
     /// Provider slash commands and skills offered when the draft starts with `/`.
     var commands: [ComposerCommand] = []
     var stop: (() -> Void)?
+    @Binding var attachments: [ComposerAttachment]
+    let supportsUploads: Bool
+    let fileLimit: Int?
+    let chooseFiles: @MainActor (Bool) async -> [URL]
     let submit: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -137,6 +150,7 @@ struct PromptComposer: View {
     @State private var focused = false
     @State private var contentHeight: CGFloat = Self.minHeight
     @State private var hint = 0
+    @State private var attachmentError: String?
 
     /// 14pt text with 12pt of padding on every side; one line is about 41pt.
     private static let inset = CGSize(width: 12, height: 12)
@@ -196,7 +210,11 @@ struct PromptComposer: View {
     var body: some View {
         let active = voice.dictation.isActive
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let canSend = enabled && !busy && !active && (validatesOnSubmit || hasText)
+        let hasContent = hasText || !attachments.isEmpty
+        let attachmentIssue = ComposerAttachment.validationError(
+            for: attachments, supportsUploads: supportsUploads, fileLimit: fileLimit
+        )
+        let canSend = enabled && !busy && !active && attachmentIssue == nil && (validatesOnSubmit || hasContent)
         let running = stop != nil
         // While listening, Send stops dictation and sends the finished transcript in one step.
         let canSendSpeech = enabled && !busy && status?.phase == .recording
@@ -214,12 +232,37 @@ struct PromptComposer: View {
                 }
                 .padding(.horizontal, 4)
             }
+            if !attachments.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 5) {
+                        ForEach(attachments) { attachment in
+                            #if DEBUG
+                            let thumbnail = FakeBackend.demoThumbnail(for: attachment)
+                            #else
+                            let thumbnail: NSImage? = nil
+                            #endif
+                            AttachmentChip(attachment: attachment.metadata(id: attachment.id), thumbnail: thumbnail) {
+                                guard !busy else { return }
+                                attachments.removeAll { $0.id == attachment.id }
+                                attachmentError = nil
+                            }
+                            .frame(maxWidth: 170)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .disabled(busy)
+            }
+            if let error = attachmentError ?? attachmentIssue {
+                Text(error).font(.system(size: T3.caption)).foregroundStyle(T3.error)
+            }
             commandMenu
             HStack(alignment: .bottom, spacing: 8) {
                 PanelComposer(text: $text, placeholder: hints[hint % hints.count], multiline: true, reference: reference,
                               focused: $focused, contentHeight: $contentHeight,
                               leadingInset: Self.inset.width, verticalInset: Self.inset.height, fontSize: 14,
-                              drawsPlaceholder: false, commandKeys: commandKeys) {
+                              drawsPlaceholder: false, commandKeys: commandKeys,
+                              receiveFiles: addFiles, receiveImage: { addAttachments([$0]) }) {
                     if canSend { submit() } else if canSendSpeech { sendSpeech() }
                 }
                 .frame(height: height)
@@ -227,13 +270,17 @@ struct PromptComposer: View {
                 .inputSurface(focused: focused, radius: 14)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: height)
 
+                ComposerCircleButton(kind: .attach, enabled: enabled && supportsUploads && !busy,
+                                     help: "Attach files", action: pickFiles)
+                    .padding(.bottom, (Self.minHeight - Self.buttonSize) / 2)
+
                 ComposerCircleButton(kind: .mic(recording: status?.phase == .recording, active: active),
                                      enabled: !busy && status?.phase != .finishing,
                                      help: active ? "Stop dictation (Esc)" : "Dictate",
                                      action: toggleDictation)
                 .padding(.bottom, (Self.minHeight - Self.buttonSize) / 2)
 
-                if running, canSend || canSendSpeech, hasText || canSendSpeech {
+                if running, canSend || canSendSpeech, hasContent || canSendSpeech {
                     ComposerCircleButton(kind: .send(busy: false), enabled: true,
                                          help: canSendSpeech ? "Stop listening and send (Return)" : "Send follow-up",
                                          action: canSendSpeech ? sendSpeech : submit)
@@ -291,6 +338,40 @@ struct PromptComposer: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+    }
+
+    private func pickFiles() {
+        Task {
+            let urls = await chooseFiles(fileLimit == nil)
+            if !urls.isEmpty { addFiles(urls) }
+        }
+    }
+
+    private func addFiles(_ urls: [URL]) {
+        var files: [ComposerAttachment] = []
+        var intakeError: String?
+        for url in urls {
+            do { files.append(try ComposerAttachmentIntake.file(url)) }
+            catch { intakeError = "Could not attach “\(url.lastPathComponent)”. Choose a readable file." }
+        }
+        addAttachments(files, initialError: intakeError)
+    }
+
+    private func addAttachments(_ items: [ComposerAttachment], initialError: String? = nil) {
+        guard !busy else { return }
+        var error = initialError
+        var accepted = attachments
+        for item in items {
+            if let issue = ComposerAttachment.validationError(
+                for: accepted + [item], supportsUploads: enabled && supportsUploads, fileLimit: fileLimit
+            ) {
+                error = issue
+            } else {
+                accepted.append(item)
+            }
+        }
+        if accepted != attachments { attachments = accepted }
+        attachmentError = error
     }
 
     private func sendSpeech() {
@@ -420,6 +501,7 @@ struct ComposerCommandRow: View {
 /// The composer's round buttons: a quiet mic, a luminous send, and a red stop.
 struct ComposerCircleButton: View {
     enum Kind: Equatable {
+        case attach
         case mic(recording: Bool, active: Bool)
         case send(busy: Bool)
         case stop
@@ -456,6 +538,7 @@ struct ComposerCircleButton: View {
 
     private var accessibilityLabel: String {
         switch kind {
+        case .attach: help
         case .mic(_, let active): active ? "Stop dictation" : "Dictate prompt"
         case .send(let busy): busy ? "Working" : help
         case .stop: "Stop"
@@ -464,6 +547,9 @@ struct ComposerCircleButton: View {
 
     @ViewBuilder private var background: some View {
         switch kind {
+        case .attach:
+            Circle().fill(hovering && enabled ? T3.fillHover : T3.fill)
+                .overlay(Circle().strokeBorder(T3.border, lineWidth: 1))
         case .mic(let recording, _):
             Circle().fill(recording ? T3.error.opacity(0.18) : (hovering && enabled ? T3.fillHover : T3.fill))
                 .overlay(Circle().strokeBorder(recording ? T3.error.opacity(0.5) : (hovering ? T3.borderStrong : T3.border),
@@ -484,6 +570,10 @@ struct ComposerCircleButton: View {
 
     @ViewBuilder private var glyph: some View {
         switch kind {
+        case .attach:
+            Image(systemName: "paperclip")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(enabled ? T3.foreground : T3.faint)
         case .mic(let recording, let active):
             Image(systemName: recording ? "waveform" : active ? "stop.fill" : "mic.fill")
                 .font(.system(size: 13, weight: .semibold))
@@ -608,7 +698,49 @@ final class PanelTextView: NSTextView {
         super.keyDown(with: event)
     }
 
+    var receiveFiles: (([URL]) -> Void)?
+    var receiveImage: ((ComposerAttachment) -> Void)?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if acceptsAttachment(sender) { return .copy }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if acceptsAttachment(sender) { return .copy }
+        return super.draggingUpdated(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        acceptsAttachment(sender) || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        takeAttachment(from: sender.draggingPasteboard, preserveText: false) || super.performDragOperation(sender)
+    }
+
+    private func takeAttachment(from pasteboard: NSPasteboard, preserveText: Bool) -> Bool {
+        if let receiveFiles, pasteboard.availableType(from: [.fileURL]) != nil {
+            let files = ComposerAttachmentIntake.fileURLs(pasteboard)
+            if !files.isEmpty {
+                receiveFiles(files)
+                return true
+            }
+        }
+        guard receiveImage != nil else { return false }
+        return ComposerAttachmentIntake.clipboardImage(pasteboard, preserveText: preserveText) { [weak self] image in
+            self?.receiveImage?(image)
+        }
+    }
+
+    private func acceptsAttachment(_ sender: any NSDraggingInfo) -> Bool {
+        let pasteboard = sender.draggingPasteboard
+        if receiveFiles != nil, pasteboard.availableType(from: [.fileURL]) != nil { return true }
+        return receiveImage != nil && pasteboard.availableType(from: ComposerAttachmentIntake.imagePasteboardTypes) != nil
+    }
+
     override func paste(_ sender: Any?) {
+        if takeAttachment(from: .general, preserveText: true) { return }
         if multiline {
             pasteAsPlainText(sender)
         } else if let text = NSPasteboard.general.string(forType: .string) {

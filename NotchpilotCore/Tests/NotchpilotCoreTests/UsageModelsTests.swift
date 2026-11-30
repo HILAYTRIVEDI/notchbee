@@ -49,7 +49,10 @@ struct UsageModelsTests {
             == UsageHint(text: "17% weekly left", level: .low))
         #expect(UsageHint.make(from: [window(.weekly, used: 50)])?.level == .normal)
         #expect(UsageHint.make(from: [window(.weekly, used: 85)])?.level == .low)
-        #expect(UsageHint.make(from: [window(.weekly, used: 96)])?.level == .critical)
+        #expect(UsageHint.make(from: [window(.weekly, used: 75)])?.level == .normal)
+        #expect(UsageHint.make(from: [window(.weekly, used: 75.1)])?.level == .low)
+        #expect(UsageHint.make(from: [window(.weekly, used: 90)])?.level == .low)
+        #expect(UsageHint.make(from: [window(.weekly, used: 90.1)])?.level == .critical)
         #expect(UsageHint.make(from: [window(.session, used: 50)])?.text == "50% session left")
         #expect(UsageHint.make(from: []) == nil)
     }

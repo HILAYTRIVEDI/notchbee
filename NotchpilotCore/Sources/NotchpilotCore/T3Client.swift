@@ -124,8 +124,56 @@ public final class T3Client: AgentBackend {
         }
     }
 
-    public func sendPrompt(sessionId: String, text: String) async throws {
-        try await requireConnection().call("orchestration.dispatchCommand", DispatchMessage(threadId: sessionId, text: text))
+    public var supportsAttachmentUploads: Bool { connection?.supportsAttachmentUploads == true }
+    public var fileAttachmentLimit: Int? { connection?.fileAttachmentLimit }
+
+    public func sendPrompt(sessionId: String, text: String, attachments: [ComposerAttachment] = []) async throws {
+        let connection = try requireConnection()
+        _ = try await withUploadedAttachments(attachments, on: connection) { uploaded in
+            try await connection.call("orchestration.dispatchCommand", DispatchMessage(
+                threadId: sessionId, text: ComposerAttachment.prompt(text, hasAttachments: !uploaded.isEmpty),
+                attachments: uploaded
+            ), timeout: Self.attachmentDispatchTimeout(uploaded.count))
+        }
+    }
+
+    private func withUploadedAttachments<Result>(
+        _ attachments: [ComposerAttachment], on connection: Connection,
+        perform: ([ChatAttachment]) async throws -> Result
+    ) async throws -> Result {
+        if let error = ComposerAttachment.validationError(
+            for: attachments, supportsUploads: connection.supportsAttachmentUploads,
+            fileLimit: connection.fileAttachmentLimit
+        ) {
+            throw ClientError.attachment(error)
+        }
+        var uploaded: [ChatAttachment] = []
+        do {
+            for attachment in attachments {
+                let metadata = attachment.metadata(id: attachment.id)
+                let input = AttachmentUploadInput(type: metadata.type, name: metadata.name,
+                                                  mimeType: metadata.mimeType, sizeBytes: metadata.sizeBytes)
+                let result = try await connection.call("attachments.createUploadUrl", input)
+                guard let id = result?.attachmentId, let path = result?.relativeUrl else {
+                    throw ClientError.protocolMismatch
+                }
+                uploaded.append(attachment.metadata(id: id))
+                try await connection.upload(attachment, path)
+            }
+            return try await perform(uploaded)
+        } catch {
+            // An unstructured task can clean up even after the sending task is cancelled.
+            await Task { [uploaded] in
+                for attachment in uploaded {
+                    _ = try? await connection.call("attachments.delete", AttachmentDelete(attachmentId: attachment.id))
+                }
+            }.value
+            throw error
+        }
+    }
+
+    private static func attachmentDispatchTimeout(_ count: Int) -> Duration {
+        .seconds(min(60, 15 + 5 * count))
     }
 
     public func cleanTranscript(_ transcript: String, options: SpeechCleanupOptions) async throws -> String {
@@ -223,9 +271,13 @@ public final class T3Client: AgentBackend {
                 }
             )
         }
-        let result = try await connection.call("orchestration.launchThread", LaunchThread(request, projectID: projectID))
-        guard let id = result?.threadId, id == request.ids.thread else { throw ClientError.protocolMismatch }
-        return id
+        return try await withUploadedAttachments(request.attachments, on: connection) { uploaded in
+            let result = try await connection.call("orchestration.launchThread",
+                                                   LaunchThread(request, projectID: projectID, attachments: uploaded),
+                                                   timeout: Self.attachmentDispatchTimeout(uploaded.count))
+            guard let id = result?.threadId, id == request.ids.thread else { throw ClientError.protocolMismatch }
+            return id
+        }
     }
 
     public func providerCatalog(projectID: String?) async throws -> ThreadProviderCatalog {
@@ -370,7 +422,14 @@ public final class T3Client: AgentBackend {
         ]
         guard let socketURL = url.url else { throw ClientError.protocolMismatch }
         try Task.checkCancellation()
-        let connection = Connection(socket: session.webSocketTask(with: socketURL)) { [weak self] payload in
+        let connection = Connection(
+            socket: session.webSocketTask(with: socketURL),
+            supportsAttachmentUploads: descriptor.capabilities?.attachmentUploads == true,
+            fileAttachmentLimit: descriptor.capabilities?.fileAttachments?.maxUploadBytes,
+            upload: { attachment, path in
+                try await Self.uploadAttachment(attachment, path: path, session: session, origin: origin, verify: verify)
+            }
+        ) { [weak self] payload in
             guard let self else { throw ClientError.disconnected }
             return try await self.postProcess(
                 payload, session: session, origin: origin, verify: verify
@@ -560,6 +619,50 @@ public final class T3Client: AgentBackend {
         throw ClientError.authentication
     }
 
+    private static func uploadAttachment(
+        _ attachment: ComposerAttachment, path: String, session: URLSession, origin: URL,
+        verify: () async throws -> Void
+    ) async throws {
+        let prefix = "/api/attachments/upload/"
+        let token = path.dropFirst(prefix.count)
+        guard path.hasPrefix(prefix), !token.isEmpty, token != ".", token != "..",
+              token.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                  (97...122).contains($0) || [45, 46, 95].contains($0) }) else {
+            throw ClientError.protocolMismatch
+        }
+        var request = URLRequest(url: origin.appending(path: prefix + token))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120
+        request.setValue(attachment.mimeType, forHTTPHeaderField: "Content-Type")
+        try await verify()
+        let response: URLResponse
+        do {
+            switch attachment.contents {
+            case .file(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard values.isRegularFile == true, values.fileSize == attachment.sizeBytes else {
+                    throw ClientError.attachment("“\(attachment.name)” changed. Remove it and attach it again.")
+                }
+                (_, response) = try await session.upload(for: request, fromFile: url)
+            case .data(let data):
+                guard data.count == attachment.sizeBytes else { throw ClientError.protocolMismatch }
+                (_, response) = try await session.upload(for: request, from: data)
+            }
+        } catch let error as ClientError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // The signed URL can be present in Foundation errors.
+            throw ClientError.attachment("Could not upload “\(attachment.name)”.")
+        }
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
+            throw ClientError.attachment("The engine rejected “\(attachment.name)”.")
+        }
+    }
+
     private static func sessionConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -592,6 +695,7 @@ extension T3Client {
         case invalidProviderCatalog, noSupervisedModel
         case messageTooLarge
         case http(Int)
+        case attachment(String)
 
         var errorDescription: String? {
             switch self {
@@ -604,6 +708,7 @@ extension T3Client {
             case .modelRequired: "The last active session’s model is unavailable."
             case .noSupervisedModel: "No model is available in approval-required mode."
             case .timedOut: "The server did not respond in time."
+            case .attachment(let message): message
             case .messageTooLarge: "The server sent an oversized WebSocket message."
             case .http: "The server rejected the request."
             }
@@ -611,7 +716,21 @@ extension T3Client {
     }
 
     private struct Descriptor: Decodable {
+        struct Capabilities: Decodable {
+            struct Files: Decodable { let maxUploadBytes: Int }
+            let attachmentUploads: Bool?
+            let fileAttachments: Files?
+        }
         let orchestrationProtocolVersion: Int
+        let capabilities: Capabilities?
+
+        private enum CodingKeys: String, CodingKey { case orchestrationProtocolVersion, capabilities }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            orchestrationProtocolVersion = try fields.decode(Int.self, forKey: .orchestrationProtocolVersion)
+            capabilities = try? fields.decodeIfPresent(Capabilities.self, forKey: .capabilities)
+        }
     }
     private struct Ticket: Decodable { let ticket: String }
 
@@ -746,6 +865,9 @@ extension T3Client {
     final class Connection {
         let socket: URLSessionWebSocketTask
         let clean: (T3SpeechCleanupRequest) async throws -> String
+        let supportsAttachmentUploads: Bool
+        let fileAttachmentLimit: Int?
+        let upload: (ComposerAttachment, String) async throws -> Void
         var dictationReplies: [String: DictationReply] = [:]
         var actionRuns: [String: AsyncThrowingStream<GitActionEvent, Error>.Continuation] = [:]
         let started = ContinuousClock.now
@@ -761,8 +883,15 @@ extension T3Client {
         private var calls: [String: CheckedContinuation<ResultValue?, Error>] = [:]
         private var closed = false
 
-        init(socket: URLSessionWebSocketTask, clean: @escaping (T3SpeechCleanupRequest) async throws -> String) {
+        init(
+            socket: URLSessionWebSocketTask, supportsAttachmentUploads: Bool, fileAttachmentLimit: Int?,
+            upload: @escaping (ComposerAttachment, String) async throws -> Void,
+            clean: @escaping (T3SpeechCleanupRequest) async throws -> String
+        ) {
             self.socket = socket
+            self.supportsAttachmentUploads = supportsAttachmentUploads
+            self.fileAttachmentLimit = fileAttachmentLimit
+            self.upload = upload
             self.clean = clean
             socket.maximumMessageSize = T3Client.maximumMessageBytes
         }
@@ -991,6 +1120,8 @@ extension T3Client {
     struct ResultValue: Decodable {
         let shell: ShellSnapshot?
         let threadId: String?
+        let attachmentId: String?
+        let relativeUrl: String?
         let providers: LossyArray<Provider>?
         let providerSDKs: [ProviderSDK]
         let settings: LaunchSettings?
@@ -1006,13 +1137,15 @@ extension T3Client {
         enum CodingKeys: String, CodingKey {
             case threads, threadId, providers, settings, workspaceRoot, buckets, availableEditors
             case isRepo, refs, pullRequest, refName, upstreamRef, mergeCapabilities
-            case providerSdks
+            case providerSdks, attachmentId, relativeUrl
         }
 
         init(from decoder: Decoder) throws {
             let keys = try? decoder.container(keyedBy: CodingKeys.self)
             shell = try keys?.contains(.threads) == true ? ShellSnapshot(from: decoder) : nil
             threadId = try keys?.decodeIfPresent(String.self, forKey: .threadId)
+            attachmentId = try keys?.decodeIfPresent(String.self, forKey: .attachmentId)
+            relativeUrl = try keys?.decodeIfPresent(String.self, forKey: .relativeUrl)
             providers = try? keys?.decodeIfPresent(LossyArray<Provider>.self, forKey: .providers)
             providerSDKs = (try? keys?.decodeIfPresent([ProviderSDK].self, forKey: .providerSdks)) ?? []
             settings = try keys?.decodeIfPresent(LaunchSettings.self, forKey: .settings)
@@ -1165,12 +1298,21 @@ extension T3Client {
         var worktreePath = Null()
     }
 
+    struct AttachmentUploadInput: Encodable, Sendable {
+        let type: String
+        let name: String
+        let mimeType: String
+        let sizeBytes: Int
+    }
+
+    private struct AttachmentDelete: Encodable, Sendable { let attachmentId: String }
+
     struct LaunchThread: Codable, Sendable {
         struct Workspace: Codable, Sendable { var type = "root" }
         struct Message: Codable, Sendable {
             let messageId: String
             let text: String
-            var attachments: [String] = []
+            var attachments: [ChatAttachment] = []
         }
 
         let commandId: String
@@ -1185,7 +1327,7 @@ extension T3Client {
         var generateTitle = true
         let initialMessage: Message
 
-        init(_ request: ThreadLaunch, projectID: String) {
+        init(_ request: ThreadLaunch, projectID: String, attachments: [ChatAttachment] = []) {
             commandId = request.ids.command
             threadId = request.ids.thread
             projectId = projectID
@@ -1193,7 +1335,9 @@ extension T3Client {
             title = String(seed.split(whereSeparator: \.isNewline).first?.prefix(80) ?? "New thread")
             modelSelection = request.modelSelection
             runtimeMode = request.runtimeMode.rawValue
-            initialMessage = .init(messageId: request.ids.message, text: request.prompt)
+            initialMessage = .init(messageId: request.ids.message,
+                                   text: ComposerAttachment.prompt(request.prompt, hasAttachments: !attachments.isEmpty),
+                                   attachments: attachments)
         }
     }
 
@@ -1214,7 +1358,7 @@ extension T3Client {
         }
     }
 
-    private struct DispatchMessage: Encodable, Sendable {
+    struct DispatchMessage: Encodable, Sendable {
         struct Mode: Encodable, Sendable { var type = "queue_after_active" }
         let threadId: String
         let text: String
@@ -1223,7 +1367,7 @@ extension T3Client {
         var messageId = UUID().uuidString
         var createdBy = "user"
         var creationSource = "web"
-        var attachments: [String] = []
+        var attachments: [ChatAttachment] = []
         var dispatchMode = Mode()
     }
 
@@ -1607,6 +1751,17 @@ extension T3Client {
         let runId: String?
         let streaming: Bool
         let createdAt: String
+        let attachments: LossyArray<ChatAttachment>?
+
+        init(id: String, role: String, text: String, runId: String?, streaming: Bool, createdAt: String) {
+            self.id = id
+            self.role = role
+            self.text = text
+            self.runId = runId
+            self.streaming = streaming
+            self.createdAt = createdAt
+            self.attachments = nil
+        }
 
         var entry: ConversationEntry {
             let kind: ConversationEntry.Kind = switch role {
@@ -1614,7 +1769,8 @@ extension T3Client {
             case "assistant": .assistant
             default: .system
             }
-            return .init(id: "message:" + id, kind: kind, text: text, timestamp: createdAt, streaming: streaming)
+            return .init(id: "message:" + id, kind: kind, text: text, timestamp: createdAt, streaming: streaming,
+                         attachments: attachments?.elements ?? [])
         }
     }
 

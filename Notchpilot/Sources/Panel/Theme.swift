@@ -30,6 +30,16 @@ enum T3 {
     static let cardRadius: CGFloat = 12
 }
 
+extension UsageHint.Level {
+    func limitTint(normal: Color) -> Color {
+        switch self {
+        case .normal: normal
+        case .low: T3.warning
+        case .critical: T3.error
+        }
+    }
+}
+
 /// A quiet rounded hover plate used by rows and icon buttons.
 struct HoverPlate: ViewModifier {
     var radius: CGFloat = 7

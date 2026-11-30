@@ -15,7 +15,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var mode: Mode?
     private var backend: (any AgentBackend)?
-    private lazy var notchController = NotchPanelController(appState: appState, voice: voice)
+    private lazy var usage = UsageModel(
+        backend: { [weak self] in self?.backend as? any SettingsBackend },
+        demoProviders: { [weak self] in (self?.backend as? FakeBackend)?.demoUsageProviders }
+    )
+    private lazy var notchController = NotchPanelController(appState: appState, voice: voice, usage: usage)
     private let parakeet = ParakeetTranscriber()
     private lazy var voice = VoiceController(
         state: appState, microphone: Microphone(),
@@ -29,8 +33,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var eventTask: Task<Void, Never>?
     private lazy var eventBatcher = AppEventBatcher { [weak self] event in self?.receive(event) }
     private var completionTask: Task<Void, Never>?
+    private lazy var notifications = SystemNotifications(state: appState, panel: notchController) { [weak self] id in
+        guard let self else { return }
+        voice.cancel()
+        showNotch()
+        if appState.panelSnapshot.sessions.contains(where: { $0.id == id }) {
+            appState.apply(.openThread(id))
+        } else {
+            appState.apply(.selectPanelTab(.sessions))
+        }
+    }
     #if DEBUG
     private var showSessionsOnConnect = ProcessInfo.processInfo.arguments.contains("--show-sessions")
+    private static let demoAttachments = ProcessInfo.processInfo.arguments.contains("--demo-attachments")
+    private static let demoNotification: ThreadNotificationKind? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--demo-notification"),
+              arguments.indices.contains(index + 1) else { return nil }
+        return ThreadNotificationKind(rawValue: arguments[index + 1])
+    }()
+    private var demoNotificationEvent: AppEvent?
     private static var demoState: NotchUIState? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--demo-state"), index + 1 < args.count else { return nil }
@@ -46,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenuBar()
+        _ = notifications
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
             workspace.addObserver(self, selector: #selector(workspaceChanged(_:)), name: name, object: nil)
@@ -59,11 +82,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         #endif
         notchController.showHotkeyRecorder = { [weak self] in self?.showSettings() }
+        notchController.openUsageSettings = { [weak self] in self?.openSettings(section: "Usage") }
         notchController.retryConnection = { [weak self] in self?.retryConnection() }
         notchController.showEngineLogs = { [weak self] in self?.showEngineLogs() }
         voice.registerShortcut { [weak self] in self?.showNotch() }
         #if DEBUG
-        select(Mode(rawValue: UserDefaults.standard.string(forKey: "backendMode") ?? "") ?? .live)
+        let savedMode = Mode(rawValue: UserDefaults.standard.string(forKey: "backendMode") ?? "") ?? .live
+        let arguments = ProcessInfo.processInfo.arguments
+        let usageDemo = arguments.contains("--demo-sessions") || arguments.contains("--demo-rich")
+        select(Self.demoAttachments || Self.demoNotification != nil || usageDemo ? .fake : savedMode)
         #else
         select(.live)
         #endif
@@ -109,6 +136,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editItem.submenu = edit
         appMenu.addItem(editItem)
         NSApp.mainMenu = appMenu
+        if ProcessInfo.processInfo.arguments.contains("--test-approval-notification") {
+            Task {
+                if await notifications.sendTestApproval() == .blocked {
+                    SystemNotifications.openSystemSettings()
+                }
+            }
+        }
         if !UserDefaults.standard.bool(forKey: "onboardingCompleted") { showSettings() }
         Task(priority: .utility) {
             let vocabulary = await VoiceController.loadVocabulary()
@@ -146,6 +180,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if notchController.isShown {
             notchController.presentation.receive(event, previous: previous, current: current)
         }
+        #if DEBUG
+        if event == demoNotificationEvent,
+           let alert = ThreadNotification.event(event, previous: previous, current: current) {
+            demoNotificationEvent = nil
+            notifications.deliverDemo(alert)
+        } else {
+            notifications.receive(event, previous: previous, current: current)
+        }
+        #else
+        notifications.receive(event, previous: previous, current: current)
+        #endif
         playSounds(previous: previous, current: current)
         guard current.completedSessionID != previous.completedSessionID ||
                 current.failedSessionID != previous.failedSessionID else { return }
@@ -247,7 +292,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         visibilityItem?.title = "Hide \(Product.name)"
     }
 
-    @objc private func showSettings() {
+    @objc private func showSettings() { openSettings(section: nil) }
+
+    private func openSettings(section: String?) {
         voice.cancel()
         if settingsWindow == nil {
             let window = NSWindow(
@@ -261,10 +308,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 state: appState, backend: { [weak self] in self?.backend as? any SettingsBackend },
                 speech: parakeet, onboarding: !UserDefaults.standard.bool(forKey: "onboardingCompleted"),
                 finish: { UserDefaults.standard.set(true, forKey: "onboardingCompleted") },
-                showEngineLogs: { [weak self] in self?.showEngineLogs() }
+                showEngineLogs: { [weak self] in self?.showEngineLogs() },
+                usage: usage, initialSection: section,
+                sendTestNotification: { [weak self] in await self?.notifications.sendTestApproval() ?? .failed }
             ))
             settingsWindow = window
             window.center()
+        } else if let section {
+            NotificationCenter.default.post(name: .showSettingsSection, object: section)
         }
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
@@ -297,8 +348,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if mode == .fake {
             let fake = FakeBackend()
             attach(fake)
-            if ProcessInfo.processInfo.arguments.contains("--demo-rich") {
-                fake.showRichDemo()
+            if let kind = Self.demoNotification {
+                demoNotificationEvent = fake.showNotificationDemo(kind)
+            } else if Self.demoAttachments || ProcessInfo.processInfo.arguments.contains("--demo-rich") {
+                fake.showRichDemo(withAttachments: Self.demoAttachments)
                 showNotch()
             } else if ProcessInfo.processInfo.arguments.contains("--demo-question") {
                 fake.showUserInputDemo(openingThread: true)
@@ -431,6 +484,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         eventTask = nil
         eventBatcher.discard()
         completionTask?.cancel()
+        usage.reset()
+        notifications.reset(appState.panelSnapshot)
         notchController.presentation.clearNotices()
         (backend as? T3Client)?.stop()
         (backend as? FakeBackend)?.stopEventFeed()
