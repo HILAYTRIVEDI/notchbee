@@ -119,7 +119,7 @@ struct NotificationSettingsPage: View {
                 AppToggleRow(key: "soundOnApproval", title: "Approval needed or question asked",
                              help: "Play a sound when an agent asks for permission.")
                 AppToggleRow(key: "soundOnComplete", title: "Session finished",
-                             help: "Play a sound when a running thread completes.")
+                             help: "Play a sound when a running session completes.")
                 AppToggleRow(key: "soundOnError", title: "Session failed")
             }
         }

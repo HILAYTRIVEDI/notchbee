@@ -70,9 +70,18 @@ struct FakeBackendTests {
         let fake = FakeBackend()
         var events = fake.eventStream().makeAsyncIterator()
         fake.showRichDemo(withAttachments: true)
+        var state = StateSnapshot()
 
         while let event = await events.next() {
+            state = reduce(state: state, event: event)
             guard case .conversationSnapshot(let id, let entries) = event else { continue }
+            let session = try #require(state.sessions.first { $0.id == id })
+            let selection = try #require(session.modelSelection)
+            let catalog = try await fake.providerCatalog(projectID: session.projectID)
+            let provider = try #require(catalog.providers.first { $0.id == selection.instanceId })
+            #expect(provider.name == "Claude")
+            #expect(provider.models.first { $0.id == selection.model }?.name == "Sonnet")
+
             let draft = try #require(fake.demoDraftAttachments(for: id))
             #expect(draft.map(\.name) == ["build-chart.png", "release-notes.md"])
             #expect(FakeBackend.demoThumbnail(for: draft[0]) != nil)

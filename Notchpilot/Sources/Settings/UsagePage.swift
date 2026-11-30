@@ -2,6 +2,8 @@ import NotchpilotCore
 import Observation
 import SwiftUI
 
+private let usageBarFill = Color(white: 0.92)
+
 @MainActor
 @Observable
 final class UsageModel {
@@ -179,7 +181,6 @@ private struct ProviderLimitsCard: View {
     let now: Date
 
     var body: some View {
-        let tint = ProviderBrand.tint(driver: provider.driver, accent: provider.accentColor)
         let limits = provider.usage
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
@@ -199,7 +200,7 @@ private struct ProviderLimitsCard: View {
                 if limits.limitWindows.isEmpty, let note = limits.unavailableMessage {
                     Text(note).font(.system(size: 12)).foregroundStyle(T3.muted)
                 }
-                ForEach(limits.limitWindows) { window in LimitWindowRow(window: window, tint: tint, now: now) }
+                ForEach(limits.limitWindows) { window in LimitWindowRow(window: window, now: now) }
                 ForEach(limits.budgetWindows) { budget in
                     HStack {
                         Text("Extra usage budget")
@@ -220,7 +221,6 @@ private struct ProviderLimitsCard: View {
 
 private struct LimitWindowRow: View {
     let window: UsageWindow
-    let tint: Color
     let now: Date
 
     private var paceText: String? {
@@ -259,7 +259,7 @@ private struct LimitWindowRow: View {
                 }
             }
             UsageBar(remaining: window.remainingPercent, paceRemaining: window.paceRemainingPercent(now: now),
-                     tint: window.limitLevel.limitTint(normal: tint))
+                     tint: window.limitLevel.limitTint(normal: usageBarFill))
                 .frame(height: 12)
                 .accessibilityElement()
                 .accessibilityLabel("\(window.label): \(window.remainingPercent)% left")
@@ -346,7 +346,7 @@ private struct TokenUsageSection: View {
                     }
                     GeometryReader { proxy in
                         Capsule().fill(Color.white.opacity(0.07)).overlay(alignment: .leading) {
-                            Capsule().fill(ProviderBrand.tint(driver: row.provider == "claude" ? "claudeAgent" : row.provider))
+                            Capsule().fill(usageBarFill)
                                 .frame(width: max(4, proxy.size.width * CGFloat(row.tokens) / CGFloat(maxTokens)))
                         }
                     }.frame(height: 5)

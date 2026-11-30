@@ -111,7 +111,8 @@ final class FakeBackend: AgentBackend {
     func providerCatalog(projectID: String?) async throws -> ThreadProviderCatalog {
         let providers = demoUsageProviders.map { provider in
             ThreadProvider(id: provider.id, name: provider.name,
-                           models: [.init(id: "demo", name: "Demo Model"), .init(id: "demo-fast", name: "Demo Fast")],
+                           models: [.init(id: "demo", name: provider.driver == "claudeAgent" ? "Sonnet" : "Demo Model"),
+                                    .init(id: "demo-fast", name: "Demo Fast")],
                            runtimeModes: [.approvalRequired], usage: provider.usage,
                            commands: [.init(kind: .command, name: "review", detail: "Review the current changes"),
                                       .init(kind: .skill, name: "explain", detail: "Explain the selected code")])
@@ -477,6 +478,7 @@ final class FakeBackend: AgentBackend {
         session.project = "\(Product.name) Demo"
         session.projectID = "demo"
         session.workspacePath = FakeRepository.path
+        session.modelSelection = .init(instanceId: session.providerInstanceId, model: "demo")
         if session.id == "docs" { session.updatedAt = Date.now.addingTimeInterval(-7_200) }
         return session
     }

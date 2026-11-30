@@ -1043,7 +1043,11 @@ struct NotchView: View {
         let providers = threadProviders(for: session)
         let current = session.modelSelection
         let currentProvider = threadProvider(for: session)
-        let modelName = currentProvider?.models.first { $0.id == current?.model }?.name ?? current?.model ?? "Choose model"
+        let providerID = current?.instanceId ?? session.providerInstanceId
+        let providerName = currentProvider?.name ?? (providerID.isEmpty ? nil : ProviderBrand.label(instanceID: providerID))
+        let modelName = currentProvider?.models.first { $0.id == current?.model }?.name ?? current?.model
+        let labelParts = [providerName, modelName].compactMap { $0 }.filter { !$0.isEmpty }
+        let label = labelParts.isEmpty ? "Choose model" : labelParts.joined(separator: " · ")
         let running = session.status == .running
         let ordered = providers.sorted { a, b in (a.id == currentProvider?.id ? 0 : 1) < (b.id == currentProvider?.id ? 0 : 1) }
         return HStack(spacing: 6) {
@@ -1066,10 +1070,7 @@ struct NotchView: View {
                     Image(systemName: "sparkles")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(T3.link.opacity(0.85))
-                    if let currentProvider {
-                        Text(currentProvider.name).foregroundStyle(T3.muted)
-                    }
-                    Text(modelName).foregroundStyle(T3.foreground).truncationMode(.middle)
+                    Text(label).foregroundStyle(T3.foreground).truncationMode(.middle)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(T3.faint)
@@ -1088,7 +1089,7 @@ struct NotchView: View {
             .disabled(!connected || busy || running)
             .opacity(running ? 0.55 : 1)
             .help(running ? "Change the model after this turn finishes" : "Model for the next message")
-            .accessibilityLabel("Model: \(modelName)")
+            .accessibilityLabel("Model: \(label)")
             Spacer(minLength: 0)
         }
     }
