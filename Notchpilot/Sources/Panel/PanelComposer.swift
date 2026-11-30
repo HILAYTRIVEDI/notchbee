@@ -716,7 +716,10 @@ final class PanelTextView: NSTextView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let pasteboard = sender.draggingPasteboard
+        takeAttachment(from: sender.draggingPasteboard, preserveText: false) || super.performDragOperation(sender)
+    }
+
+    private func takeAttachment(from pasteboard: NSPasteboard, preserveText: Bool) -> Bool {
         if let receiveFiles, pasteboard.availableType(from: [.fileURL]) != nil {
             let files = ComposerAttachmentIntake.fileURLs(pasteboard)
             if !files.isEmpty {
@@ -724,11 +727,10 @@ final class PanelTextView: NSTextView {
                 return true
             }
         }
-        if let receiveImage, let image = ComposerAttachmentIntake.clipboardImage(pasteboard) {
-            receiveImage(image)
-            return true
+        guard receiveImage != nil else { return false }
+        return ComposerAttachmentIntake.clipboardImage(pasteboard, preserveText: preserveText) { [weak self] image in
+            self?.receiveImage?(image)
         }
-        return super.performDragOperation(sender)
     }
 
     private func acceptsAttachment(_ sender: any NSDraggingInfo) -> Bool {
@@ -738,10 +740,7 @@ final class PanelTextView: NSTextView {
     }
 
     override func paste(_ sender: Any?) {
-        if let receiveImage, let image = ComposerAttachmentIntake.clipboardImage(.general) {
-            receiveImage(image)
-            return
-        }
+        if takeAttachment(from: .general, preserveText: true) { return }
         if multiline {
             pasteAsPlainText(sender)
         } else if let text = NSPasteboard.general.string(forType: .string) {

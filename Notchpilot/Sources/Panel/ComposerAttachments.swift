@@ -23,17 +23,30 @@ enum ComposerAttachmentIntake {
         pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 
-    static func clipboardImage(_ pasteboard: NSPasteboard) -> ComposerAttachment? {
+    @MainActor
+    static func clipboardImage(
+        _ pasteboard: NSPasteboard, preserveText: Bool, receive: @escaping (ComposerAttachment) -> Void
+    ) -> Bool {
+        if preserveText, pasteboard.availableType(from: [.string, .rtf, .html]) != nil { return false }
         for type in imageTypes {
             guard let mime = type.preferredMIMEType,
                   let data = pasteboard.data(forType: .init(type.identifier)) else { continue }
-            return .init(name: "Pasted image.\(type.preferredFilenameExtension ?? "img")",
-                         mimeType: mime, sizeBytes: data.count, contents: .data(data))
+            receive(.init(name: "Pasted image.\(type.preferredFilenameExtension ?? "img")",
+                          mimeType: mime, sizeBytes: data.count, contents: .data(data)))
+            return true
         }
-        guard let tiff = pasteboard.data(forType: .tiff),
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let data = bitmap.representation(using: .png, properties: [:]) else { return nil }
-        return .init(name: "Pasted image.png", mimeType: "image/png", sizeBytes: data.count, contents: .data(data))
+        guard let tiff = pasteboard.data(forType: .tiff) else { return false }
+        Task {
+            let png = await Task.detached(priority: .userInitiated) {
+                NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+            }.value
+            guard let png else {
+                NSSound.beep()
+                return
+            }
+            receive(.init(name: "Pasted image.png", mimeType: "image/png", sizeBytes: png.count, contents: .data(png)))
+        }
+        return true
     }
 
     private enum FileError: Error { case unreadable }

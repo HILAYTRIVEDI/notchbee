@@ -15,6 +15,18 @@ struct ThreadNotificationTests {
         #expect(ThreadNotificationKind.approval.body(sessionTitle: "T3 Code `T3`") == "“Notchbee `Notchbee`” needs approval")
     }
 
+    @Test func approvalBodyShowsTheToolAndClipsTheCommandOnOneLine() {
+        let command = "printf 'T3  Code'\n" + String(repeating: "a", count: 150)
+        let request = ApprovalRequest(id: "approval", threadId: "thread", sessionName: "Frontend build",
+                                      toolName: "Shell", command: command)
+        #expect(ThreadNotificationKind.approval.body(sessionTitle: request.sessionName, approval: request) ==
+                "“Frontend build” wants to run (Shell): printf 'T3  Code' " + String(repeating: "a", count: 101) + "…")
+        let toolOnly = ApprovalRequest(id: "approval", threadId: "thread", sessionName: "Frontend build",
+                                       toolName: "Browser", command: "")
+        #expect(ThreadNotificationKind.approval.body(sessionTitle: toolOnly.sessionName, approval: toolOnly) ==
+                "“Frontend build” needs approval for Browser")
+    }
+
     @Test func onlyNotifiesForEnabledUnseenPendingRequests() throws {
         let request = ApprovalRequest(id: "approval", threadId: "thread", sessionName: "Session", toolName: "Shell", command: "pwd")
         let start = StateSnapshot()

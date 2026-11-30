@@ -6,8 +6,8 @@ Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semve
 
 ### Added
 
-- Attachments in the composer: drag files onto the notch, paste an image with ⌘V, or use the paperclip. Attachments work for new sessions and replies, and sent attachments show in the thread.
-- macOS notifications when an agent needs approval, asks a question, finishes or fails while the notch alert isn't visible, for example behind a full-screen app. Approval banners have **Approve** and **Deny** buttons. Each event type can be turned off in **Settings → Notifications**, which also has a **Send Test** button.
+- Attachments in the composer: drag files onto the notch, paste an image or files copied in Finder with ⌘V, or use the paperclip. Attachments work for new sessions and replies, and sent attachments show in the thread.
+- macOS notifications when an agent needs approval, asks a question, finishes or fails while the notch alert isn't visible, for example behind a full-screen app. Approval banners show the tool and a command preview. The **Approve** button requires authentication. Each event type can be turned off in **Settings → Notifications**, which also has a **Send Test** button.
 - Usage in the notch: one pill per provider with the percentage left on its tightest subscription limit. Hover for Session and Weekly bars with reset times; click to open **Settings → Usage**.
 
 ### Changed

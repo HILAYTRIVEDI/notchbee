@@ -37,7 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let self else { return }
         voice.cancel()
         showNotch()
-        appState.apply(.openThread(id))
+        if appState.panelSnapshot.sessions.contains(where: { $0.id == id }) {
+            appState.apply(.openThread(id))
+        } else {
+            appState.apply(.selectPanelTab(.sessions))
+        }
     }
     #if DEBUG
     private var showSessionsOnConnect = ProcessInfo.processInfo.arguments.contains("--show-sessions")

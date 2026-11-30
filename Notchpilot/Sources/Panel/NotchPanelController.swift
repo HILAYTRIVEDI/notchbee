@@ -322,7 +322,7 @@ final class NotchPanelController {
                     guard let self, hostGeneration == generation else { return }
                     updateShortcuts()
                 },
-                respond: { [weak self] request, decision in self?.respond(to: request, decision: decision) },
+                respond: { [weak self] request, decision in _ = self?.respond(to: request, decision: decision) },
                 answerInput: { [weak self] request, answers in self?.answer(request, answers: answers) },
                 dismissInput: { [weak self] request in self?.answer(request, answers: nil) },
                 backend: { [weak self] in self?.backend },
@@ -430,11 +430,11 @@ final class NotchPanelController {
 
     func isResponding(to id: String?) -> Bool { id.map(submitting.contains) ?? false }
 
-    func respondToNotification(requestID: String, threadID: String, decision: ApprovalDecision) {
+    func respondToNotification(requestID: String, threadID: String, decision: ApprovalDecision) -> Bool {
         guard let request = appState.panelSnapshot.pendingApprovals.first(where: {
             $0.id == requestID && $0.threadId == threadID
-        }) else { return }
-        respond(to: request, decision: decision)
+        }) else { return false }
+        return respond(to: request, decision: decision)
     }
 
     private var pointerIsInside: Bool {
@@ -619,12 +619,13 @@ final class NotchPanelController {
         }
     }
 
-    private func respond(to request: ApprovalRequest, decision: ApprovalDecision) {
+    @discardableResult
+    private func respond(to request: ApprovalRequest, decision: ApprovalDecision) -> Bool {
         guard let backend, appState.panelSnapshot.connection == .connected,
               appState.panelSnapshot.pendingApprovals.contains(where: {
                   $0 == request && (decision != .accepted || $0.canApprove)
               }),
-              submitting.insert(request.id).inserted else { return }
+              submitting.insert(request.id).inserted else { return false }
         Task {
             defer {
                 if self.backend === backend { submitting.remove(request.id) }
@@ -644,5 +645,6 @@ final class NotchPanelController {
                 }
             }
         }
+        return true
     }
 }

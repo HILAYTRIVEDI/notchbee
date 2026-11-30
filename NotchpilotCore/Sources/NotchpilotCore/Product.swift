@@ -3,6 +3,7 @@ import Foundation
 public enum Product {
     public static let name = "Notchbee"
     private static let upstreamBrand = "t3"
+    private static let brandPattern = #"\b(t3(?:[ \t]+(?:code|tools)|code)?)\b"#
 
     // Only call this for display prose. Chat, commands, file paths, and wire values
     // are passed through separately. Preserve technical spans embedded in prose.
@@ -11,7 +12,7 @@ public enum Product {
             #"```.*?```|`[^`\n]*`"#,
             #"\b[a-z][a-z0-9+.-]*://[^\s<>]+"#,
             #"(?:[/~.]|\b[\w.-]+/)[^\s<>]*"#,
-            #"\b(t3(?:[ \t]+(?:code|tools)|code)?)\b"#
+            brandPattern
         ].joined(separator: "|"), options: [.caseInsensitive, .dotMatchesLineSeparators]
     )
 
@@ -27,6 +28,6 @@ public enum Product {
 
     /// Notification titles can contain technical spans that ordinary display text preserves.
     static func notificationText(_ text: String) -> String {
-        displayText(text).replacingOccurrences(of: upstreamBrand, with: name, options: .caseInsensitive)
+        text.replacingOccurrences(of: brandPattern, with: name, options: [.regularExpression, .caseInsensitive])
     }
 }

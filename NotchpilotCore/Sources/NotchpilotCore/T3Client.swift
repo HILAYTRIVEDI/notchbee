@@ -133,7 +133,7 @@ public final class T3Client: AgentBackend {
             try await connection.call("orchestration.dispatchCommand", DispatchMessage(
                 threadId: sessionId, text: ComposerAttachment.prompt(text, hasAttachments: !uploaded.isEmpty),
                 attachments: uploaded
-            ))
+            ), timeout: Self.attachmentDispatchTimeout(uploaded.count))
         }
     }
 
@@ -162,11 +162,18 @@ public final class T3Client: AgentBackend {
             }
             return try await perform(uploaded)
         } catch {
-            for attachment in uploaded {
-                _ = try? await connection.call("attachments.delete", AttachmentDelete(attachmentId: attachment.id))
-            }
+            // An unstructured task can clean up even after the sending task is cancelled.
+            await Task { [uploaded] in
+                for attachment in uploaded {
+                    _ = try? await connection.call("attachments.delete", AttachmentDelete(attachmentId: attachment.id))
+                }
+            }.value
             throw error
         }
+    }
+
+    private static func attachmentDispatchTimeout(_ count: Int) -> Duration {
+        .seconds(min(60, 15 + 5 * count))
     }
 
     public func cleanTranscript(_ transcript: String, options: SpeechCleanupOptions) async throws -> String {
@@ -264,12 +271,13 @@ public final class T3Client: AgentBackend {
                 }
             )
         }
-        let result = try await withUploadedAttachments(request.attachments, on: connection) { uploaded in
-            try await connection.call("orchestration.launchThread",
-                                      LaunchThread(request, projectID: projectID, attachments: uploaded))
+        return try await withUploadedAttachments(request.attachments, on: connection) { uploaded in
+            let result = try await connection.call("orchestration.launchThread",
+                                                   LaunchThread(request, projectID: projectID, attachments: uploaded),
+                                                   timeout: Self.attachmentDispatchTimeout(uploaded.count))
+            guard let id = result?.threadId, id == request.ids.thread else { throw ClientError.protocolMismatch }
+            return id
         }
-        guard let id = result?.threadId, id == request.ids.thread else { throw ClientError.protocolMismatch }
-        return id
     }
 
     public func providerCatalog(projectID: String?) async throws -> ThreadProviderCatalog {
@@ -715,6 +723,14 @@ extension T3Client {
         }
         let orchestrationProtocolVersion: Int
         let capabilities: Capabilities?
+
+        private enum CodingKeys: String, CodingKey { case orchestrationProtocolVersion, capabilities }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            orchestrationProtocolVersion = try fields.decode(Int.self, forKey: .orchestrationProtocolVersion)
+            capabilities = try? fields.decodeIfPresent(Capabilities.self, forKey: .capabilities)
+        }
     }
     private struct Ticket: Decodable { let ticket: String }
 

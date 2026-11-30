@@ -148,7 +148,7 @@ public struct UsageHint: Equatable, Sendable {
         case .session: "session"
         case .other: window.label.lowercased()
         }
-        return UsageHint(text: "\(remaining)% \(name) left", level: remaining < 5 ? .critical : remaining < 20 ? .low : .normal)
+        return UsageHint(text: "\(remaining)% \(name) left", level: window.limitLevel)
     }
 }
 

@@ -46,7 +46,7 @@ final class SystemNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.open = open
         super.init()
 
-        let approve = UNNotificationAction(identifier: Action.approve, title: "Approve")
+        let approve = UNNotificationAction(identifier: Action.approve, title: "Approve", options: .authenticationRequired)
         let deny = UNNotificationAction(identifier: Action.deny, title: "Deny")
         let view = UNNotificationAction(identifier: Action.view, title: "View", options: .foreground)
         center.setNotificationCategories([
@@ -128,7 +128,7 @@ final class SystemNotifications: NSObject, UNUserNotificationCenterDelegate {
         let title = snapshot.sessions.first { $0.id == alert.threadID }?.title ?? approval?.sessionName ?? question?.sessionName
         let content = UNMutableNotificationContent()
         content.title = Product.name
-        content.body = alert.kind.body(sessionTitle: title)
+        content.body = alert.kind.body(sessionTitle: title, approval: approval)
         content.userInfo = ["threadID": alert.threadID]
         content.categoryIdentifier = Category.view
         if alert.kind == .approval, let id = alert.requestID {
@@ -237,8 +237,11 @@ final class SystemNotifications: NSObject, UNUserNotificationCenterDelegate {
         switch action {
         case Action.approve, Action.deny:
             guard let requestID else { return }
-            panel.respondToNotification(requestID: requestID, threadID: threadID,
-                                        decision: action == Action.approve ? .accepted : .declined)
+            let submitted = panel.respondToNotification(requestID: requestID, threadID: threadID,
+                                                        decision: action == Action.approve ? .accepted : .declined)
+            if !submitted, state.panelSnapshot.sessions.contains(where: { $0.id == threadID }) {
+                open(threadID)
+            }
         case Action.view, UNNotificationDefaultActionIdentifier:
             open(threadID)
         default:

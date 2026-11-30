@@ -5,17 +5,31 @@ public enum ThreadNotificationKind: String, CaseIterable, Sendable {
 
     public var settingsKey: String { "systemNotification.\(rawValue)" }
 
-    public func body(sessionTitle: String?) -> String {
+    public func body(sessionTitle: String?, approval: ApprovalRequest? = nil) -> String {
         let title = Product.notificationText(sessionTitle ?? "")
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let clipped = title.count > 48 ? String(title.prefix(47)) + "…" : title
+        let clipped = Self.clip(title, to: 48)
         let subject = clipped.isEmpty ? "A session" : "“\(clipped)”"
         return switch self {
-        case .approval: "\(subject) needs approval"
+        case .approval: Self.approvalBody(subject: subject, request: approval)
         case .input: "\(subject) has a question"
         case .completion: "\(subject) finished"
         case .failure: "\(subject) failed"
         }
+    }
+
+    private static func approvalBody(subject: String, request: ApprovalRequest?) -> String {
+        guard let request else { return "\(subject) needs approval" }
+        let tool = clip(request.toolName.split(whereSeparator: \.isWhitespace).joined(separator: " "), to: 32)
+        let trimmed = request.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = String(clip(trimmed, to: 120).map { $0.isNewline ? " " : $0 })
+        let action = tool.isEmpty ? "a tool" : tool
+        if command.isEmpty { return "\(subject) needs approval for \(action)" }
+        return "\(subject) wants to run (\(action)): \(command)"
+    }
+
+    private static func clip(_ text: String, to limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit - 1)) + "…" : text
     }
 }
 
