@@ -57,6 +57,20 @@ public struct ProviderSettings: Sendable, Identifiable {
     public var homePath: String?
     public var shadowHomePath: String?
     public var sdk: ProviderSDK?
+    public init(id: String, name: String, driver: String, enabled: Bool, installed: Bool, auth: String,
+                models: [Model], defaultModel: String?, canInstall: Bool, documentationURL: String?) {
+        self.id = id
+        self.name = name
+        self.driver = driver
+        self.enabled = enabled
+        self.installed = installed
+        self.auth = auth
+        self.models = models
+        self.defaultModel = defaultModel
+        self.canInstall = canInstall
+        self.documentationURL = documentationURL
+    }
+
     public var sdkRequired: Bool { sdk?.installed == false }
     public static func secretVariable(for driver: String) -> String? {
         switch driver {

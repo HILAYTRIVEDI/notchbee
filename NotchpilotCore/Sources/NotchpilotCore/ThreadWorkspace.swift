@@ -139,17 +139,19 @@ public struct ThreadLaunch: Sendable {
     public let runtimeMode: ThreadRuntimeMode
     public let prompt: String
     public let title: String?
+    public let attachments: [ComposerAttachment]
     public let ids: IDs
 
     public init(
         projectID: String?, modelSelection: ThreadModelSelection, runtimeMode: ThreadRuntimeMode,
-        prompt: String, title: String? = nil, ids: IDs = .init()
+        prompt: String, title: String? = nil, attachments: [ComposerAttachment] = [], ids: IDs = .init()
     ) {
         self.projectID = projectID
         self.modelSelection = modelSelection
         self.runtimeMode = runtimeMode
         self.prompt = prompt
         self.title = title
+        self.attachments = attachments
         self.ids = ids
     }
 }
@@ -254,9 +256,10 @@ public struct ConversationEntry: Identifiable, Sendable, Equatable {
     public var status: String? = nil
     public var streaming: Bool = false
     public var detail: ConversationDetail? = nil
+    public let attachments: [ChatAttachment]
 
     public init(id: String, kind: Kind, text: String, timestamp: String, status: String? = nil,
-                streaming: Bool = false, detail: ConversationDetail? = nil) {
+                streaming: Bool = false, detail: ConversationDetail? = nil, attachments: [ChatAttachment] = []) {
         self.id = id
         self.kind = kind
         self.text = text
@@ -264,6 +267,7 @@ public struct ConversationEntry: Identifiable, Sendable, Equatable {
         self.status = status
         self.streaming = streaming
         self.detail = detail
+        self.attachments = attachments
     }
 }
 

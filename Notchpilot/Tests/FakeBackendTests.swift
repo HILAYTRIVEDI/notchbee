@@ -63,4 +63,45 @@ struct FakeBackendTests {
         state = reduce(state: state, event: try #require(await events.next()))
         #expect(state.pendingUserInputs.isEmpty)
     }
+
+    #if DEBUG
+    @Test(.timeLimit(.minutes(1)))
+    func attachmentDemoOpensWithDraftAndSentAttachments() async throws {
+        let fake = FakeBackend()
+        var events = fake.eventStream().makeAsyncIterator()
+        fake.showRichDemo(withAttachments: true)
+
+        while let event = await events.next() {
+            guard case .conversationSnapshot(let id, let entries) = event else { continue }
+            let draft = try #require(fake.demoDraftAttachments(for: id))
+            #expect(draft.map(\.name) == ["build-chart.png", "release-notes.md"])
+            #expect(FakeBackend.demoThumbnail(for: draft[0]) != nil)
+            #expect(FakeBackend.demoThumbnail(for: draft[1]) == nil)
+            #expect(entries.last?.kind == .user)
+            #expect(entries.last?.attachments.map(\.type) == ["image", "file"])
+            return
+        }
+        Issue.record("The demo did not publish a conversation.")
+    }
+
+    @Test(arguments: ThreadNotificationKind.allCases)
+    func notificationDemoPublishesADeliverableEvent(_ kind: ThreadNotificationKind) async throws {
+        let fake = FakeBackend()
+        var events = fake.eventStream().makeAsyncIterator()
+        let target = fake.showNotificationDemo(kind)
+        var state = StateSnapshot()
+        for _ in 0..<4 {
+            let event = try #require(await events.next())
+            let previous = state
+            state = reduce(state: state, event: event)
+            guard event == target else { continue }
+            let alert = try #require(ThreadNotification.event(event, previous: previous, current: state))
+            #expect(alert.kind == kind)
+            #expect(state.sessions.first { $0.id == alert.threadID }?.title == "Frontend build")
+            #expect(alert.shouldDeliver(in: state, enabled: true, visible: false, responding: false))
+            return
+        }
+        Issue.record("The demo did not publish its notification event.")
+    }
+    #endif
 }

@@ -65,13 +65,18 @@ struct BuiltInEngineIntegrationTests {
         let client = T3Client(bundledEngine: try #require(endpoint), preferredProject: { nil })
         let state = AppState()
         var texts: [String] = []
+        var attachments: [ChatAttachment] = []
         let events = client.eventStream()
         let pump = Task { @MainActor in
             for await event in events {
                 state.apply(event)
                 switch event {
-                case .conversationSnapshot(_, let entries): texts += entries.map(\.text)
-                case .conversationEntry(_, let entry): texts.append(entry.text)
+                case .conversationSnapshot(_, let entries):
+                    texts += entries.map(\.text)
+                    attachments += entries.flatMap(\.attachments)
+                case .conversationEntry(_, let entry):
+                    texts.append(entry.text)
+                    attachments += entry.attachments
                 default: break
                 }
             }
@@ -87,11 +92,18 @@ struct BuiltInEngineIntegrationTests {
         try #require(added, "Timed out adding the scratch project")
         try await eventually("project", seconds: 15) { !state.panelSnapshot.projects.isEmpty }
         let projectID = try #require(state.panelSnapshot.projects.first?.id)
+        let notes = Data("Engine attachment fixture".utf8)
+        let notesURL = scratch.appending(path: "notes.txt")
+        try notes.write(to: notesURL)
+        let file = ComposerAttachment(name: "notes.txt", mimeType: "text/plain", sizeBytes: notes.count, contents: .file(notesURL))
         let threadID = try await client.launchThread(ThreadLaunch(
             projectID: projectID, modelSelection: ThreadModelSelection(instanceId: "codex", model: "gpt-6-luna"),
-            runtimeMode: .approvalRequired, prompt: "Reply with a short message.", title: "Scratch"
+            runtimeMode: .approvalRequired, prompt: "Reply with a short message.", title: "Scratch", attachments: [file]
         ))
         client.setSessionDetailsVisible(true, sessionId: threadID)
+        try await eventually("uploaded file in the launch message", seconds: 15) {
+            attachments.contains { $0.name == "notes.txt" && $0.type == "file" && $0.sizeBytes == notes.count }
+        }
         try await eventually("streamed reply", seconds: 30) { texts.contains { $0.contains("Isolated smoke stream.") } }
 
         try await client.mutateThread(sessionID: threadID, mutation: .stop)
@@ -107,6 +119,21 @@ struct BuiltInEngineIntegrationTests {
                                       mutation: .setModel(ThreadModelSelection(instanceId: "codex", model: target)))
         try await eventually("switched model", seconds: 30) {
             state.panelSnapshot.sessions.first { $0.id == threadID }?.modelSelection?.model == target
+        }
+
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQ1sAAAAASUVORK5CYII="))
+        let image = ComposerAttachment(name: "pixel.png", mimeType: "image/png", sizeBytes: png.count, contents: .data(png))
+        try await client.sendPrompt(sessionId: threadID, text: "See the image.", attachments: [image])
+        try await eventually("uploaded image in the reply", seconds: 15) {
+            attachments.contains { $0.name == "pixel.png" && $0.type == "image" && $0.sizeBytes == png.count }
+        }
+
+        try await eventually("running attachment reply", seconds: 15) {
+            state.panelSnapshot.sessions.first { $0.id == threadID }?.status == .running
+        }
+        try await client.mutateThread(sessionID: threadID, mutation: .stop)
+        try await eventually("stopped attachment reply", seconds: 30) {
+            state.panelSnapshot.sessions.first { $0.id == threadID }?.status == .interrupted
         }
 
         try await client.mutateThread(sessionID: threadID, mutation: .resolve(true))

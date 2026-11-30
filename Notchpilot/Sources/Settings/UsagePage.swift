@@ -11,10 +11,88 @@ final class UsageModel {
     private(set) var failure: String?
     private(set) var summaryNote: String?
     private(set) var loadedAt: Date?
-    @ObservationIgnored let backend: () -> (any SettingsBackend)?
+    private(set) var headlines: [ProviderUsageHeadline] = []
+    @ObservationIgnored private let backend: () -> (any SettingsBackend)?
+    @ObservationIgnored private let demoProviders: () -> [ProviderSettings]?
     @ObservationIgnored private var probed = false
+    @ObservationIgnored private var lastLimitsRead: ContinuousClock.Instant?
+    @ObservationIgnored private var limitsTask: Task<Void, Error>?
+    @ObservationIgnored private var limitsReadID: UUID?
+    @ObservationIgnored private var generation = 0
 
-    init(backend: @escaping () -> (any SettingsBackend)?) { self.backend = backend }
+    init(backend: @escaping () -> (any SettingsBackend)?, demoProviders: @escaping () -> [ProviderSettings]?) {
+        self.backend = backend
+        self.demoProviders = demoProviders
+    }
+
+    func updateNotchUsage() async {
+        try? await loadLimits(force: false, refreshProviders: false)
+    }
+
+    func reset() {
+        generation += 1
+        limitsTask?.cancel()
+        limitsTask = nil
+        limitsReadID = nil
+        lastLimitsRead = nil
+        probed = false
+        setProviders([])
+        summary = nil
+        summaryNote = nil
+        loadedAt = nil
+        failure = nil
+        loading = false
+    }
+
+    private func setProviders(_ providers: [ProviderSettings]) {
+        self.providers = providers
+        let headlines = ProviderUsageHeadline.make(from: providers, loadedAt: .now)
+        if self.headlines != headlines { self.headlines = headlines }
+    }
+
+    private func loadLimits(force: Bool, refreshProviders: Bool) async throws {
+        let generation = self.generation
+        if let limitsTask {
+            if !refreshProviders { return try await limitsTask.value }
+            _ = try? await limitsTask.value
+            guard self.generation == generation else { throw CancellationError() }
+        }
+        if !force, let lastLimitsRead, lastLimitsRead.duration(to: .now) < .seconds(60) { return }
+        lastLimitsRead = .now
+        if let providers = demoProviders() {
+            setProviders(providers)
+            return
+        }
+        guard let service = backend() else { throw UsageError.disconnected }
+        let task = Task {
+            if refreshProviders { try? await service.refreshProviders(instanceID: nil) }
+            var providers = try await service.workspaceSettings().providers
+            try Task.checkCancellation()
+            // The engine may have started without a provider limit snapshot. Share one probe with Usage.
+            if !probed, providers.contains(where: { $0.enabled && $0.usage == nil }) {
+                probed = true
+                if !refreshProviders { try? await service.refreshProviders(instanceID: nil) }
+                providers = try await service.workspaceSettings().providers
+            }
+            try Task.checkCancellation()
+            setProviders(providers)
+        }
+        let readID = UUID()
+        limitsTask = task
+        limitsReadID = readID
+        defer {
+            if limitsReadID == readID {
+                limitsTask = nil
+                limitsReadID = nil
+            }
+        }
+        try await task.value
+    }
+
+    private enum UsageError: LocalizedError {
+        case disconnected
+        var errorDescription: String? { "Connect to the server to read usage." }
+    }
 
     /// Runs when the page opens, and again if the engine connects afterwards: refresh pricing, then read.
     /// There is no polling.
@@ -27,42 +105,36 @@ final class UsageModel {
 
     private func reload(refreshProviders: Bool) async {
         guard !loading else { return }
-        guard let service = backend() else { failure = "Connect to the server to read usage."; return }
+        let generation = self.generation
+        let service = backend()
         loading = true
-        defer { loading = false }
+        defer { if self.generation == generation { loading = false } }
         do {
-            try? await service.refreshUsageRates()
-            if refreshProviders { try? await service.refreshProviders(instanceID: nil) }
-            providers = try await service.workspaceSettings().providers
-            // A freshly started engine has not read subscription limits yet: probe once on open, never on a timer.
-            if !probed, providers.contains(where: { $0.enabled && $0.usage == nil }) {
-                probed = true
-                try? await service.refreshProviders(instanceID: nil)
-                providers = try await service.workspaceSettings().providers
-            }
+            try? await service?.refreshUsageRates()
+            guard self.generation == generation, !Task.isCancelled else { return }
+            try await loadLimits(force: true, refreshProviders: refreshProviders)
+            guard self.generation == generation, !Task.isCancelled else { return }
             do {
-                summary = try await service.usageSummary(days: 7)
+                let summary = try await service?.usageSummary(days: 7)
+                guard self.generation == generation, !Task.isCancelled else { return }
+                self.summary = summary
                 summaryNote = nil
             } catch {
+                guard self.generation == generation, !Task.isCancelled else { return }
                 summary = nil
                 summaryNote = "Token usage is unavailable: \(error.localizedDescription)"
             }
             loadedAt = .now
             failure = nil
         } catch {
-            failure = error.localizedDescription
+            if self.generation == generation, !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 }
 
 struct UsagePage: View {
-    @State private var model: UsageModel
+    let model: UsageModel
     let connected: Bool
-
-    init(backend: @escaping () -> (any SettingsBackend)?, connected: Bool) {
-        _model = State(initialValue: UsageModel(backend: backend))
-        self.connected = connected
-    }
 
     private var limited: [ProviderSettings] {
         model.providers.filter { $0.enabled && ($0.usage?.windows.isEmpty == false || $0.usage?.unavailableMessage != nil) }
@@ -123,10 +195,21 @@ private struct ProviderLimitsCard: View {
                     Text("Checked \(age)").font(.system(size: 10.5)).foregroundStyle(T3.faint)
                 }
             }
-            if let windows = limits?.sortedWindows, !windows.isEmpty {
-                ForEach(windows) { window in LimitWindowRow(window: window, tint: tint, now: now) }
-            } else if let note = limits?.unavailableMessage {
-                Text(note).font(.system(size: 12)).foregroundStyle(T3.muted)
+            if let limits {
+                if limits.limitWindows.isEmpty, let note = limits.unavailableMessage {
+                    Text(note).font(.system(size: 12)).foregroundStyle(T3.muted)
+                }
+                ForEach(limits.limitWindows) { window in LimitWindowRow(window: window, tint: tint, now: now) }
+                ForEach(limits.budgetWindows) { budget in
+                    HStack {
+                        Text("Extra usage budget")
+                        Spacer()
+                        Text(budget.remainingPercent == 0 ? "Used up" : "\(100 - budget.remainingPercent)% used")
+                            .monospacedDigit()
+                    }
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(T3.muted)
+                }
             }
         }
         .padding(16)
@@ -149,14 +232,6 @@ private struct LimitWindowRow: View {
         }
     }
 
-    private var remainingColor: Color {
-        switch window.remainingPercent {
-        case ..<5: T3.error
-        case ..<20: T3.warning
-        default: T3.foreground
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
@@ -176,14 +251,15 @@ private struct LimitWindowRow: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(window.remainingPercent)%").font(.system(size: 26, weight: .semibold)).monospacedDigit()
-                    .foregroundStyle(remainingColor)
+                    .foregroundStyle(window.limitLevel.limitTint(normal: T3.foreground))
                 Text("left").font(.system(size: 13)).foregroundStyle(T3.muted)
                 Spacer()
                 if let paceText {
                     Text(paceText).font(.system(size: 11)).foregroundStyle(T3.faint)
                 }
             }
-            UsageBar(remaining: window.remainingPercent, paceRemaining: window.paceRemainingPercent(now: now), tint: tint)
+            UsageBar(remaining: window.remainingPercent, paceRemaining: window.paceRemainingPercent(now: now),
+                     tint: window.limitLevel.limitTint(normal: tint))
                 .frame(height: 12)
                 .accessibilityElement()
                 .accessibilityLabel("\(window.label): \(window.remainingPercent)% left")
@@ -191,7 +267,7 @@ private struct LimitWindowRow: View {
     }
 }
 
-/// The remaining share in the provider's tint, the spent share hatched, and a tick where even spending would be.
+/// The remaining share in the window's limit color, the spent share hatched, and a tick where even spending would be.
 struct UsageBar: View {
     let remaining: Int
     let paceRemaining: Int?

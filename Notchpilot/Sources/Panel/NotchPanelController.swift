@@ -2,6 +2,7 @@ import NotchpilotCore
 import AppKit
 import CoreGraphics
 import SwiftUI
+import UniformTypeIdentifiers
 
 final class NotchPanel: NSPanel {
     private weak var editor: PanelTextView?
@@ -94,6 +95,7 @@ final class NotchPanelController {
     private let panel: NotchPanel
     private let appState: AppState
     private let voice: VoiceController
+    private let usage: UsageModel
     var backend: (any AgentBackend)? {
         didSet { submitting.removeAll() }
     }
@@ -115,6 +117,7 @@ final class NotchPanelController {
     private var effect: NSVisualEffectView?
     private let effectMask = CAShapeLayer()
     private var pointerWasInside = false
+    private let usagePopover = UsagePopover()
     private var hoverSyncQueued = false
     private var exitTask: Task<Void, Never>?
     private var localMouseMonitor: Any?
@@ -124,6 +127,7 @@ final class NotchPanelController {
     private var visibilityRequested = false
     private var submitting: Set<String> = []
     var showHotkeyRecorder: () -> Void = {}
+    var openUsageSettings: () -> Void = {} { didSet { usagePopover.open = openUsageSettings } }
     var chooseBackend: (String) -> Void = { _ in }
     var retryConnection: () -> Void = {}
     var showEngineLogs: () -> Void = {}
@@ -142,9 +146,10 @@ final class NotchPanelController {
         resolve: { [weak self] in self?.resolver.resolveCurrentThread() }
     )
 
-    init(appState: AppState, voice: VoiceController) {
+    init(appState: AppState, voice: VoiceController, usage: UsageModel) {
         self.appState = appState
         self.voice = voice
+        self.usage = usage
         panel = NotchPanel(
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
@@ -243,7 +248,7 @@ final class NotchPanelController {
             guard let self else { return }
             menuTracking = false
             menuGraceUntil = Date.now.addingTimeInterval(1.2)
-            pointerWasInside = pointerIsInside
+            pointerWasInside = pointerIsInside || usagePopover.containsPointer
             syncHover()
         }
     }
@@ -301,12 +306,14 @@ final class NotchPanelController {
             exitTask?.cancel()
             exitTask = nil
             pointerWasInside = false
+            usagePopover.close()
             visiblePath = nil
             panel.ignoresMouseEvents = true
             panel.setFrame(newLayout.panelFrame, display: false)
 
             let view = NotchView(
                 state: appState, layout: newLayout, voice: voice, presentation: presentation,
+                usage: usage, usagePopover: usagePopover,
                 present: { [weak self] path, glass in
                     guard let self, hostGeneration == generation else { return }
                     present(path, glass: glass)
@@ -322,6 +329,7 @@ final class NotchPanelController {
                 collapse: { [weak self] in self?.collapse() },
                 endEditing: { [weak self] in self?.panel.endEditing() },
                 chooseFolder: { [weak self] in await self?.chooseFolder() },
+                chooseFiles: { [weak self] imagesOnly in await self?.chooseFiles(imagesOnly: imagesOnly) ?? [] },
                 chooseBackend: { [weak self] in self?.chooseBackend($0) },
                 showHotkeyRecorder: { [weak self] in self?.showHotkeyRecorder() },
                 retryConnection: { [weak self] in self?.retryConnection() },
@@ -370,31 +378,63 @@ final class NotchPanelController {
 
     private func frontmostWindowScreen(in screens: [NSScreen]) -> NSScreen? {
         if screens.count == 1 { return screens.first }
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              let primary = screens.first,
+        guard let frame = frontmostWindowFrame(primary: screens.first) else { return nil }
+        func overlap(_ screen: NSScreen) -> CGFloat {
+            let rect = screen.frame.intersection(frame)
+            return rect.width * rect.height
+        }
+        guard let screen = screens.max(by: { overlap($0) < overlap($1) }), overlap(screen) > 0 else { return nil }
+        return screen
+    }
+
+    private func frontmostWindowFrame(primary: NSScreen?) -> CGRect? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let primary,
               let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return nil }
-        // The list is front to back. The first normal window for this process is the
-        // available proxy for another application's key window.
+        // Front to back. Use the foreground application's first normal on-screen window.
         for window in windows where window[kCGWindowOwnerPID as String] as? pid_t == pid {
             guard window[kCGWindowLayer as String] as? Int == 0,
                   let bounds = window[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), !rect.isEmpty
-            else { continue }
-            let appFrame = CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
-            var bestScreen: NSScreen?
-            var bestArea: CGFloat = 0
-            for screen in screens {
-                let overlap = screen.frame.intersection(appFrame)
-                let area = overlap.width * overlap.height
-                if area > bestArea {
-                    bestScreen = screen
-                    bestArea = area
-                }
-            }
-            if let bestScreen { return bestScreen }
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), !rect.isEmpty else { continue }
+            return CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
         }
         return nil
+    }
+
+    func showsNotificationTarget(_ alert: ThreadNotification) -> Bool {
+        let snapshot = appState.panelSnapshot
+        guard snapshot.voiceMode == nil, snapshot.voiceCommand == nil, !voice.anywhere.isShowing else { return false }
+        let showsTarget: Bool
+        if snapshot.workspaceOpen || (snapshot.showsSessions && snapshot.isHovering) {
+            showsTarget = snapshot.panelTab == .sessions ||
+                (snapshot.panelTab == .thread && snapshot.openThreadID == alert.threadID)
+        } else if let notice = presentation.notice {
+            showsTarget = snapshot.isHovering && notice.sessionID == alert.threadID
+        } else {
+            showsTarget = snapshot.isHovering && !snapshot.hoverSuppressed &&
+                NotchPresentation.relevantSessions(in: snapshot).contains { $0.id == alert.threadID }
+        }
+        guard showsTarget, visibilityRequested, panel.isVisible, panel.isOnActiveSpace, let screen = panel.screen else {
+            return false
+        }
+        let screens = NSScreen.screens
+        if panel.isKeyWindow { return true }
+        guard let foreground = frontmostWindowFrame(primary: screens.first) else {
+            return screen.frame.contains(NSEvent.mouseLocation)
+        }
+        let overlap = foreground.intersection(screen.frame)
+        guard overlap.width * overlap.height >= foreground.width * foreground.height / 2 else { return false }
+        // A frontmost window covering the whole display is the public-API proxy for a full-screen Space.
+        return !foreground.insetBy(dx: -2, dy: -2).contains(screen.frame)
+    }
+
+    func isResponding(to id: String?) -> Bool { id.map(submitting.contains) ?? false }
+
+    func respondToNotification(requestID: String, threadID: String, decision: ApprovalDecision) {
+        guard let request = appState.panelSnapshot.pendingApprovals.first(where: {
+            $0.id == requestID && $0.threadId == threadID
+        }) else { return }
+        respond(to: request, decision: decision)
     }
 
     private var pointerIsInside: Bool {
@@ -421,12 +461,14 @@ final class NotchPanelController {
     private func updatePointer() {
         guard visibilityRequested else { return }
         let inside = pointerIsInside
+        usagePopover.updatePointer(allowOpening: inside)
         // Keep a mouse-down sequence intact, including pull-downs that leave the original silhouette.
         let dragging = NSEvent.pressedMouseButtons != 0
         let ignoresMouse = !inside && (!dragging || panel.ignoresMouseEvents)
         if panel.ignoresMouseEvents != ignoresMouse { panel.ignoresMouseEvents = ignoresMouse }
-        guard inside != pointerWasInside else { return }
-        pointerWasInside = inside
+        let shouldExpand = inside || usagePopover.containsPointer
+        guard shouldExpand != pointerWasInside else { return }
+        pointerWasInside = shouldExpand
         // Presentation samples can arrive during a SwiftUI render. Defer observable state changes.
         guard !hoverSyncQueued else { return }
         hoverSyncQueued = true
@@ -494,11 +536,31 @@ final class NotchPanelController {
         }
     }
 
-    /// Shows a non-modal folder picker in front of everything. The notch is a non-activating status-bar panel in a
-    /// UI-element app, so a modal picker run from it can sit behind the notch or never receive clicks. Instead the
-    /// notch drops below normal windows, the app activates, and the picker is ordered front and made key.
     private func chooseFolder() async -> URL? {
-        guard !choosingFolder else { return nil }
+        let picker = NSOpenPanel()
+        picker.title = "Open folder"
+        picker.message = "Choose a folder to start a session in."
+        picker.prompt = "Open"
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.canCreateDirectories = true
+        return await runPicker(picker).first
+    }
+
+    private func chooseFiles(imagesOnly: Bool) async -> [URL] {
+        let picker = NSOpenPanel()
+        picker.title = "Attach files"
+        picker.prompt = "Attach"
+        picker.allowsMultipleSelection = true
+        if imagesOnly {
+            picker.allowedContentTypes = ComposerAttachment.imageMIMETypes.compactMap { UTType(mimeType: $0) }
+        }
+        return await runPicker(picker)
+    }
+
+    /// An accessory app's non-activating panel must yield window level and focus while the picker is open.
+    private func runPicker(_ picker: NSOpenPanel) async -> [URL] {
+        guard !choosingFolder else { return [] }
         choosingFolder = true
         exitTask?.cancel()
         exitTask = nil
@@ -506,14 +568,6 @@ final class NotchPanelController {
         let previousApp = NSWorkspace.shared.frontmostApplication
         let notchLevel = panel.level
         panel.level = .normal
-        let picker = NSOpenPanel()
-        picker.title = "Open folder"
-        picker.message = "Choose a folder to start a session in."
-        picker.prompt = "Open"
-        picker.canChooseFiles = false
-        picker.canChooseDirectories = true
-        picker.allowsMultipleSelection = false
-        picker.canCreateDirectories = true
         picker.level = .modalPanel
         NSApp.activate(ignoringOtherApps: true)
         let response = await withCheckedContinuation { (done: CheckedContinuation<NSApplication.ModalResponse, Never>) in
@@ -529,10 +583,11 @@ final class NotchPanelController {
         if !pointerIsInside, appState.panelSnapshot.isHovering {
             appState.apply(.hoverChanged(false))
         }
-        return response == .OK ? picker.url : nil
+        return response == .OK ? picker.urls : []
     }
 
     private func collapse() {
+        usagePopover.close()
         panel.endEditing()
         voice.cancel()
         presentation.clearNotices()

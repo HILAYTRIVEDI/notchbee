@@ -7,6 +7,8 @@ struct WorkspaceSettingsView: View {
     let state: AppState
     let backend: () -> (any SettingsBackend)?
     let speech: ParakeetTranscriber
+    let usage: UsageModel
+    let sendTestNotification: () async -> SystemNotifications.TestResult
     @State var onboarding: Bool
     let finish: () -> Void
     var showEngineLogs: () -> Void = {}
@@ -23,16 +25,21 @@ struct WorkspaceSettingsView: View {
     @AppStorage("dictationWords") private var words = ""
 
     init(state: AppState, backend: @escaping () -> (any SettingsBackend)?, speech: ParakeetTranscriber, onboarding: Bool,
-         finish: @escaping () -> Void, showEngineLogs: @escaping () -> Void = {}) {
+         finish: @escaping () -> Void, showEngineLogs: @escaping () -> Void = {},
+         usage: UsageModel, initialSection: String? = nil,
+         sendTestNotification: @escaping () async -> SystemNotifications.TestResult) {
         self.state = state
         self.backend = backend
         self.speech = speech
+        self.usage = usage
+        self.sendTestNotification = sendTestNotification
         _onboarding = State(initialValue: onboarding)
         #if DEBUG
         if let debugSection = UserDefaults.standard.string(forKey: "debugSettingsSection") {
             _section = State(initialValue: debugSection)
         }
         #endif
+        if let initialSection { _section = State(initialValue: initialSection) }
         self.finish = finish
         self.showEngineLogs = showEngineLogs
         _serverModel = State(initialValue: ServerSettingsModel(backend: backend))
@@ -186,10 +193,10 @@ struct WorkspaceSettingsView: View {
         case "General":
             GeneralSettingsPage(model: serverModel, connection: state.panelSnapshot.connection) { step = 0; onboarding = true; message = "" }
         case "Appearance": AppearanceSettingsPage()
-        case "Notifications": NotificationSettingsPage()
+        case "Notifications": NotificationSettingsPage(sendTest: sendTestNotification)
         case "Shortcuts": ShortcutsSettingsPage()
         case "Providers": ProvidersPage(backend: backend, connected: connected)
-        case "Usage": UsagePage(backend: backend, connected: connected)
+        case "Usage": UsagePage(model: usage, connected: connected)
         case "Models & defaults": ModelsSettingsPage(model: serverModel, projects: state.panelSnapshot.projects)
         case "Threads": ThreadsSettingsPage(model: serverModel)
         case "Git & worktrees": GitSettingsPage(model: serverModel)
