@@ -168,6 +168,14 @@ struct WorkspaceMenu: View {
 
     private var divider: some View { Rectangle().fill(T3.border).frame(height: 1) }
 
+    private var hostName: String {
+        #if DEBUG
+        // Recording aid: `-demoHostName "MacBook Pro"` keeps the real computer name out of recordings.
+        if let name = UserDefaults.standard.string(forKey: "demoHostName") { return name }
+        #endif
+        return Host.current().localizedName ?? "This Mac"
+    }
+
     // MARK: Location and editor
 
     private var locationRow: some View {
@@ -175,7 +183,7 @@ struct WorkspaceMenu: View {
             Button { model.revealInFinder() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "laptopcomputer").foregroundStyle(T3.muted)
-                    Text(verbatim: Host.current().localizedName ?? "This Mac").foregroundStyle(T3.muted).lineLimit(1)
+                    Text(verbatim: hostName).foregroundStyle(T3.muted).lineLimit(1)
                     Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(T3.faint)
                     Image(systemName: "folder").foregroundStyle(T3.link)
                     Text(verbatim: model.folderName).foregroundStyle(T3.foreground).lineLimit(1).truncationMode(.middle)
