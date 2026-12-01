@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Notchbee OG image</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=Geist:wght@400;500&display=swap" rel="stylesheet" />
+<style>
+  :root { --ink:#0a0c14; --slate:#586076; --comet-a:#3d7bf7; --comet-b:#7c5cf6; --done:#12a876; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1200px; height: 630px; overflow: hidden; background: #fff; }
+  .frame { position: relative; width: 1200px; height: 630px; overflow: hidden;
+    background: url("../../public/media/tahoe-top.jpg") 0% 0% / auto 760px no-repeat; font-family: "Geist", system-ui, sans-serif; }
+  .veil { position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(255,255,255,0) 0%, rgba(243,245,249,.35) 55%, rgba(243,245,249,.75) 100%); }
+  .notch { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 460px; height: 92px; overflow: visible; }
+  .stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; padding-top: 176px; text-align: center; color: var(--ink); }
+  .word { font-family: "Bricolage Grotesque", sans-serif; font-weight: 700; font-size: 132px; line-height: .95; letter-spacing: -0.055em; }
+  .tag { margin-top: 22px; font-family: "Bricolage Grotesque", sans-serif; font-weight: 600; font-size: 44px; letter-spacing: -0.04em; line-height: 1.05; }
+  .accent { background: linear-gradient(90deg,#3d6ff5,#6a5cf6 55%,#9b5cf6); -webkit-background-clip: text; background-clip: text; color: transparent; padding-bottom: .06em; }
+  .row { margin-top: 34px; display: flex; align-items: center; gap: 18px; font-size: 25px; letter-spacing: -0.01em; color: var(--slate); }
+  .ver { display: inline-flex; align-items: center; gap: 10px; background: var(--ink); color: #fff; border-radius: 999px; padding: 8px 20px 8px 14px; font-weight: 500; font-size: 25px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; background: var(--done); box-shadow: 0 0 12px var(--done); }
+  .sep { width: 5px; height: 5px; border-radius: 50%; background: rgba(10,12,20,.3); }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="veil"></div>
+  <svg id="notch" class="notch" viewBox="0 0 460 92" aria-hidden="true">
+    <defs>
+      <linearGradient id="g" x1="0" x2="460" y1="0" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#3d7bf7"/><stop offset=".55" stop-color="#7c5cf6"/><stop offset="1" stop-color="#3d7bf7"/>
+      </linearGradient>
+      <filter id="blur" x="-20%" y="-40%" width="140%" height="190%"><feGaussianBlur stdDeviation="16"/></filter>
+    </defs>
+    <path id="glow" fill="none" stroke="url(#g)" stroke-width="18" stroke-linecap="round" filter="url(#blur)" opacity="1"/>
+    <path id="fill" fill="#000"/>
+    <path id="edge" fill="none" stroke="url(#g)" stroke-width="3" stroke-linecap="round"/>
+  </svg>
+  <div class="stage">
+    <div class="word">Notchbee</div>
+    <div class="tag">Your coding agents, <span class="accent">living in the notch.</span></div>
+    <div class="row"><span class="ver"><span class="dot"></span>v1.1.0</span><span>Attachments</span><span class="sep"></span><span>Notifications</span><span class="sep"></span><span>Usage</span></div>
+  </div>
+</div>
+<script>
+  // Same geometry as src/components/site/notch-shape.ts.
+  function notchPath(width, height, ear, radius, closed) {
+    const k = 0.5523, e = Math.min(ear, width / 4, height / 2), r = Math.min(radius, (width - 2 * e) / 2, height - e), w = width, h = height;
+    const p = [`M 0 0`, `C ${k*e} 0 ${e} ${e-k*e} ${e} ${e}`, `L ${e} ${h-r}`, `C ${e} ${h-r*(1-k)} ${e+r*(1-k)} ${h} ${e+r} ${h}`,
+      `L ${w-e-r} ${h}`, `C ${w-e-r*(1-k)} ${h} ${w-e} ${h-r*(1-k)} ${w-e} ${h-r}`, `L ${w-e} ${e}`, `C ${w-e} ${e-k*e} ${w-k*e} 0 ${w} 0`];
+    if (closed) p.push("Z");
+    return p.join(" ");
+  }
+  const fill = notchPath(460, 92, 18, 40, true), edge = notchPath(460, 92, 18, 40, false);
+  document.getElementById("fill").setAttribute("d", fill);
+  document.getElementById("edge").setAttribute("d", edge);
+  document.getElementById("glow").setAttribute("d", edge);
+</script>
+</body>
+</html>

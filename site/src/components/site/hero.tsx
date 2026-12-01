@@ -5,15 +5,15 @@ import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Accent } from "./accent";
 import { AppleMark, GitHubMark } from "./icons";
-import { LaunchVideo } from "./launch-video";
-import { DOWNLOAD_URL, GITHUB_URL, PRODUCT_HUNT_URL } from "./site-links";
+import { LaunchVideo, type Film } from "./launch-video";
+import { DOWNLOAD_URL, GITHUB_URL, PRODUCT_HUNT_URL, VERSION } from "./site-links";
 
 const LINES: { word: string; accent?: boolean }[][] = [
   [{ word: "Your" }, { word: "coding" }, { word: "agents," }],
   [{ word: "living" }, { word: "in", accent: true }, { word: "the", accent: true }, { word: "notch.", accent: true }],
 ];
 
-export function Hero() {
+export function Hero({ film }: { film: Film }) {
   const reduce = useReducedMotion();
 
   return (
@@ -92,6 +92,9 @@ export function Hero() {
             <span className="rounded-full bg-ink/[0.06] px-2 py-0.5 text-[11px] font-medium text-slate">macOS 26+</span>
           </a>
         </motion.div>
+        <p className="mt-4 text-[13px] tracking-[-0.01em] text-slate">
+          v{VERSION} <span aria-hidden>·</span> Apple Silicon
+        </p>
         <a
           href={PRODUCT_HUNT_URL}
           target="_blank"
@@ -115,7 +118,7 @@ export function Hero() {
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 1, delay: 1.1, ease: [0.22, 1, 0.36, 1] }}
       >
-        <LaunchVideo />
+        <LaunchVideo {...film} />
       </motion.div>
     </section>
   );

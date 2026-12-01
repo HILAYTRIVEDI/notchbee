@@ -2,7 +2,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Accent } from "./accent";
 import { AppleMark, GitHubMark, NotchMark } from "./icons";
-import { DOWNLOAD_URL, GITHUB_URL } from "./site-links";
+import { DOWNLOAD_URL, GITHUB_URL, RELEASE_URL, VERSION } from "./site-links";
 
 const FACTS = ["macOS 26 on Apple Silicon", "Codex, Claude, Cursor and more", "Dictation stays on your Mac", "Open source"];
 
@@ -48,7 +48,13 @@ export function Closing() {
             <span className="rounded-full bg-ink/[0.06] px-2 py-0.5 text-[11px] font-medium text-slate">macOS 26+</span>
           </a>
         </div>
-        <ul className="mt-12 flex flex-wrap justify-center gap-x-8 gap-y-2 text-[14px] tracking-[-0.01em] text-slate">
+        <p className="mt-4 text-[13px] tracking-[-0.01em] text-slate">
+          v{VERSION} <span aria-hidden>·</span>{" "}
+          <a href={RELEASE_URL} target="_blank" rel="noreferrer" className="underline-offset-2 transition hover:text-ink hover:underline">
+            Release notes
+          </a>
+        </p>
+        <ul className="mt-10 flex flex-wrap justify-center gap-x-8 gap-y-2 text-[14px] tracking-[-0.01em] text-slate">
           {FACTS.map((fact) => (
             <li key={fact}>{fact}</li>
           ))}

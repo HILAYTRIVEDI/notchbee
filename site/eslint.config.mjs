@@ -7,6 +7,8 @@ const eslintConfig = defineConfig([
   ...nextTs,
   // Override default ignores of eslint-config-next.
   globalIgnores([
+    // The Remotion film is its own project.
+    "film/**",
     // Default ignores of eslint-config-next:
     ".next/**",
     "out/**",

@@ -118,6 +118,9 @@ final class NotchPanelController {
     private let effectMask = CAShapeLayer()
     private var pointerWasInside = false
     private let usagePopover = UsagePopover()
+    #if DEBUG
+    private var pointerPoll: Timer?
+    #endif
     private var hoverSyncQueued = false
     private var exitTask: Task<Void, Never>?
     private var localMouseMonitor: Any?
@@ -185,6 +188,15 @@ final class NotchPanelController {
     func show() {
         guard !visibilityRequested else { return }
         visibilityRequested = true
+        #if DEBUG
+        // Recording aid: scripted (synthetic) pointer movement does not reach the event monitors below,
+        // so `--poll-pointer` samples the pointer on a timer instead.
+        if ProcessInfo.processInfo.arguments.contains("--poll-pointer") {
+            pointerPoll = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePointer() }
+            }
+        }
+        #endif
         // A non-key or click-through window cannot reliably receive its own mouse-moved events.
         // The monitors track the pointer even while it crosses the transparent portion of the panel.
         let motion: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseUp, .rightMouseUp]
