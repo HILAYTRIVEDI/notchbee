@@ -13,6 +13,8 @@ Start sessions, follow progress, approve tool calls and talk to your agents with
 
 [Download](https://github.com/HILAYTRIVEDI/notchbee/releases/latest/download/Notchbee.dmg) · [Website](https://notchbee.vercel.app) · [Features](#features) · [Privacy](#privacy) · [Build from source](#build-from-source) · [Contributing](CONTRIBUTING.md)
 
+<a href="https://www.producthunt.com/products/notchbee?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-notchbee" target="_blank" rel="noopener noreferrer"><img alt="Notchbee - Run and approve your coding agents from your MacBook notch | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1335018&amp;theme=light&amp;t=1796099956443"></a>
+
 <a href="https://notchbee.vercel.app"><img src="docs/images/hero.jpg" alt="Notchbee: your coding agents, living in the notch. Watch the 21-second video on notchbee.vercel.app." width="880"></a>
 
 <sub>▶ Watch the 21-second video on <a href="https://notchbee.vercel.app">notchbee.vercel.app</a></sub>
