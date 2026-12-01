@@ -49,3 +49,18 @@ const notch = (regionLeft: number, regionWidth: number, regionHeight: number): N
 ```
 
 with the `notch(545, 620, …)` calls changed to `notch(425, 620, …)` and `notch(555, 600, …)` to `notch(435, 600, …)`.
+
+## notification (fallback)
+
+`notification.mp4` / `.jpg` is **Settings → Notifications**, not a banner. macOS has notification permission for Notchbee
+set to denied on the capture Mac, so no banner is delivered (and Send Test would only report "Allow notifications…").
+It is a crop of the Settings window, not the top of the screen: 920 x 652 pt, 5 s, static. It is 1840 x 1304 px at 2x and
+clips about 10 pt of the window frame at the top and left (the traffic lights are cut).
+
+To record the real banner: allow notifications for Notchbee in System Settings → Notifications, build Debug, launch with
+`-backendMode Fake -notchAppearance Black --demo-notification approval`, wait 4 s without hovering the notch (the banner
+is only sent when the notch isn't showing the alert) and record the top-right of the screen for about 6 s.
+
+## launch.mp4
+
+`launch.mp4` (the hero video) was not touched; it is not one of the clips listed in the brief.
