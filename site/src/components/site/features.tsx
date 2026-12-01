@@ -16,11 +16,11 @@ type Feature = {
   still?: { src: string; alt: string };
 };
 
-// Recordings are 2x screen captures taken from the top of the screen; the notch is 208 × 37.5 pt.
+// Recordings are 2x screen captures taken from the top of the screen; the notch is 179 × 32 pt with its left edge at x = 645.5 pt.
 const notch = (regionLeft: number, regionWidth: number, regionHeight: number): NotchBox => ({
-  left: (751 - regionLeft) / regionWidth,
-  width: 208 / regionWidth,
-  height: 37.5 / regionHeight,
+  left: (645.5 - regionLeft) / regionWidth,
+  width: 179 / regionWidth,
+  height: 32 / regionHeight,
 });
 const media = (name: string) => ({ src: `/media/${name}.mp4`, poster: `/media/${name}.jpg` });
 
@@ -33,7 +33,7 @@ const FEATURES: Feature[] = [
       ...media("new-session"),
       label: "The New tab opens with the prompt focused and example prompts cycling through it.",
       aspect: 1240 / 660,
-      notch: notch(545, 620, 330),
+      notch: notch(425, 620, 330),
       focus: { x: 0.05, y: 0.6, w: 0.62, h: 0.26, caption: "Focused, with ideas to start from" },
     },
   },
@@ -45,7 +45,8 @@ const FEATURES: Feature[] = [
     video: {
       ...media("attachments"),
       label: "A thread with two attached files, build-chart.png and release-notes.md, and a reply box with a paperclip button.",
-      aspect: 1000 / 1186,
+      aspect: 1240 / 1360,
+      notch: notch(425, 620, 680),
     },
   },
   {
@@ -56,7 +57,7 @@ const FEATURES: Feature[] = [
       ...media("glow"),
       label: "Light sweeps along the edge of the notch while a session runs.",
       aspect: 1200 / 260,
-      notch: notch(555, 600, 130),
+      notch: notch(435, 600, 130),
       focus: { x: 0.27, y: 0, w: 0.46, h: 0.55, caption: "Running, at a glance" },
     },
   },
@@ -68,7 +69,7 @@ const FEATURES: Feature[] = [
       ...media("attention"),
       label: "The notch drops down with “Claude needs input”, then keeps a yellow marker.",
       aspect: 1240 / 300,
-      notch: notch(545, 620, 150),
+      notch: notch(425, 620, 150),
       focus: { x: 0.17, y: 0, w: 0.66, h: 0.56, caption: "Claude needs input" },
     },
   },
@@ -80,7 +81,7 @@ const FEATURES: Feature[] = [
       ...media("approval"),
       label: "A shell command waits for approval with Deny and Approve buttons.",
       aspect: 1240 / 1200,
-      notch: notch(545, 620, 600),
+      notch: notch(425, 620, 600),
       focus: { x: 0.1, y: 0.19, w: 0.8, h: 0.19, caption: "Approve ⌘↵ or deny" },
     },
   },
@@ -92,7 +93,7 @@ const FEATURES: Feature[] = [
       ...media("question"),
       label: "A question card asks which database to target, with three options.",
       aspect: 1240 / 1360,
-      notch: notch(545, 620, 680),
+      notch: notch(425, 620, 680),
       focus: { x: 0.1, y: 0.3, w: 0.8, h: 0.34, caption: "Pick an option and carry on" },
     },
   },
@@ -104,7 +105,7 @@ const FEATURES: Feature[] = [
       ...media("done"),
       label: "A green-edged card says “Frontend build, Claude finished” with a View button.",
       aspect: 1200 / 280,
-      notch: notch(555, 600, 140),
+      notch: notch(435, 600, 140),
       focus: { x: 0.66, y: 0.28, w: 0.22, h: 0.4, caption: "View the result" },
     },
   },
@@ -116,7 +117,7 @@ const FEATURES: Feature[] = [
     video: {
       ...media("notification"),
       label: "A macOS notification asks to approve a command; Settings → Notifications has a switch for each event and a Send Test button.",
-      aspect: 1500 / 1072,
+      aspect: 1840 / 1304,
     },
   },
   {
@@ -127,7 +128,7 @@ const FEATURES: Feature[] = [
       ...media("thread"),
       label: "A thread shows a formatted table, a checklist and a reply box.",
       aspect: 1240 / 1360,
-      notch: notch(545, 620, 680),
+      notch: notch(425, 620, 680),
       focus: { x: 0.1, y: 0.24, w: 0.8, h: 0.26, caption: "Tables, code and plans" },
     },
   },
@@ -139,7 +140,7 @@ const FEATURES: Feature[] = [
       ...media("workspace"),
       label: "The workspace menu shows the branch, an open pull request and Commit, Push and Pull buttons.",
       aspect: 1240 / 1360,
-      notch: notch(545, 620, 680),
+      notch: notch(425, 620, 680),
       focus: { x: 0.08, y: 0.42, w: 0.84, h: 0.24, caption: "Commit · push · merge" },
     },
   },
@@ -151,7 +152,7 @@ const FEATURES: Feature[] = [
       ...media("hover"),
       label: "Hovering the notch opens a list of sessions with All sessions and New buttons.",
       aspect: 1200 / 520,
-      notch: notch(555, 600, 260),
+      notch: notch(435, 600, 260),
       focus: { x: 0.52, y: 0.65, w: 0.32, h: 0.18, caption: "All sessions, one hover" },
     },
   },
@@ -163,7 +164,8 @@ const FEATURES: Feature[] = [
     video: {
       ...media("usage"),
       label: "Pills for Claude at 73% and Codex at 48% in the notch; hovering shows Session and Weekly bars with reset times.",
-      aspect: 640 / 560,
+      aspect: 1240 / 760,
+      notch: notch(425, 620, 380),
     },
   },
   {
@@ -174,7 +176,7 @@ const FEATURES: Feature[] = [
       ...media("sessions"),
       label: "The sessions list with search, Active, Archived and All filters, and four sessions.",
       aspect: 1240 / 1120,
-      notch: notch(545, 620, 560),
+      notch: notch(425, 620, 560),
       focus: { x: 0.1, y: 0.13, w: 0.8, h: 0.11, caption: "Search, filter, resolve" },
     },
   },
