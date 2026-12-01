@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Bricolage_Grotesque, Geist, Geist_Mono } from "next/font/google";
+import { SITE_URL } from "@/components/site/site-links";
 import "./globals.css";
 
 const display = Bricolage_Grotesque({
@@ -18,10 +19,28 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const TITLE = "Notchbee: your coding agents, in the notch";
+const DESCRIPTION =
+  "Run Claude and Codex sessions from your MacBook's notch. Notchbee 1.1.0 adds attachments, macOS notifications and usage at a glance.";
+
 export const metadata: Metadata = {
-  title: "Notchbee: your coding agents, in the notch",
-  description:
-    "Run Claude and Codex sessions from your MacBook's notch. It glows while they work, asks when they need you, and turns green when they're done.",
+  metadataBase: new URL(SITE_URL),
+  title: TITLE,
+  description: DESCRIPTION,
+  openGraph: {
+    type: "website",
+    siteName: "Notchbee",
+    url: "/",
+    title: TITLE,
+    description: DESCRIPTION,
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: "Notchbee 1.1.0: your coding agents, in the notch." }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: TITLE,
+    description: DESCRIPTION,
+    images: ["/og.png"],
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
