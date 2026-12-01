@@ -1,0 +1,5 @@
+node_modules/
+out/*
+!out/still-*.png
+public/music.mp3
+public/screen.mp4
