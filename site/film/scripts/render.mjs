@@ -33,5 +33,5 @@ const common = ["-hide_banner", "-loglevel", "error", "-y", "-i", out, "-c:v", "
 const passlog = join(root, "out", "x264");
 run(FFMPEG, [...common, "-pass", "1", "-passlogfile", passlog, "-an", "-f", "mp4", "/dev/null"]);
 run(FFMPEG, [...common, "-pass", "2", "-passlogfile", passlog, ...(hasMusic ? ["-c:a", "aac", "-b:a", "160k"] : ["-an"]), final]);
-run(FFMPEG, ["-hide_banner", "-loglevel", "error", "-y", "-ss", "27.6", "-i", final, "-frames:v", "1", "-q:v", "3", join(media, "film.jpg")]);
+run(FFMPEG, ["-hide_banner", "-loglevel", "error", "-y", "-ss", "13.5", "-i", final, "-frames:v", "1", "-q:v", "3", join(media, "film.jpg")]);
 console.log("Wrote", final);
