@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { Accent } from "./accent";
 import { AppleMark, GitHubMark } from "./icons";
 import { LaunchVideo } from "./launch-video";
-import { DOWNLOAD_URL, GITHUB_URL } from "./site-links";
+import { DOWNLOAD_URL, GITHUB_URL, PRODUCT_HUNT_URL } from "./site-links";
 
 const LINES: { word: string; accent?: boolean }[][] = [
   [{ word: "Your" }, { word: "coding" }, { word: "agents," }],
@@ -92,6 +92,21 @@ export function Hero() {
             <span className="rounded-full bg-ink/[0.06] px-2 py-0.5 text-[11px] font-medium text-slate">macOS 26+</span>
           </a>
         </motion.div>
+        <a
+          href={PRODUCT_HUNT_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-5 inline-flex max-w-full rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- Product Hunt serves the live badge SVG directly. */}
+          <img
+            alt="Notchbee - Run and approve your coding agents from your MacBook notch | Product Hunt"
+            width={250}
+            height={54}
+            src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1335018&amp;theme=light&amp;t=1796099956443"
+            className="h-auto max-w-full"
+          />
+        </a>
       </div>
 
       <motion.div
