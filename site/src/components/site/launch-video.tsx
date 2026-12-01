@@ -3,11 +3,13 @@
 import { useRef, useState } from "react";
 import { Play } from "lucide-react";
 
+export type Film = { src: string; poster: string; duration: string; label: string };
+
 /**
- * The 21-second launch film, with sound, in the page's bezel. It waits for a click rather than autoplaying:
+ * The launch film, with sound, in the page's bezel. It waits for a click rather than autoplaying:
  * a large play button sits over the poster, and the native controls appear once it has started.
  */
-export function LaunchVideo() {
+export function LaunchVideo({ src, poster, duration, label }: Film) {
   const ref = useRef<HTMLVideoElement>(null);
   const [started, setStarted] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -25,12 +27,12 @@ export function LaunchVideo() {
         <video
           ref={ref}
           className="block aspect-video w-full cursor-pointer"
-          src="/media/launch.mp4"
-          poster="/media/launch.jpg"
+          src={src}
+          poster={poster}
           controls={started}
           playsInline
           preload="none"
-          aria-label="Notchbee launch video: starting a session, approving a command, the done card and committing from the notch."
+          aria-label={label}
           onClick={started ? undefined : toggle}
           onPlay={() => {
             setStarted(true);
@@ -43,7 +45,7 @@ export function LaunchVideo() {
           <button
             type="button"
             onClick={toggle}
-            aria-label="Play the launch video"
+            aria-label="Play the film"
             className={`group absolute inset-x-0 top-0 flex items-end justify-center pb-[5%] sm:pb-[13%] ${started ? "bottom-16" : "bottom-0"}`}
           >
             <span className="flex items-center gap-2 rounded-full bg-ink py-1 pr-3.5 pl-1 text-[13px] sm:gap-2.5 sm:py-2.5 sm:pr-5 sm:pl-2 font-medium tracking-[-0.01em] text-white shadow-[0_20px_40px_-12px_rgba(10,12,20,0.6)] transition group-hover:scale-105 sm:text-[16px]">
@@ -51,7 +53,7 @@ export function LaunchVideo() {
                 <Play className="ml-0.5 size-3 fill-current sm:size-4" />
               </span>
               {started ? "Resume" : "Watch the video"}
-              <span className="text-white/55">0:21</span>
+              <span className="text-white/55">{duration}</span>
             </span>
           </button>
         )}
