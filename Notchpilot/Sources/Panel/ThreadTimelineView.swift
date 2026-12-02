@@ -568,6 +568,10 @@ private struct WorkGroupView: View {
             .buttonStyle(.plain).clickableCursor()
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
 
+            if group.entries.contains(where: { $0.detail?.automationDenied == true }) {
+                AutomationDeniedNotice().padding(.vertical, 4)
+            }
+
             if showsRows {
                 VStack(alignment: .leading, spacing: 1) {
                     let rows = isActive && !isExpanded ? Array(group.entries.suffix(3)) : group.entries
@@ -582,6 +586,28 @@ private struct WorkGroupView: View {
         }
         .padding(.bottom, 4)
         .overlay(alignment: .bottom) { Rectangle().fill(T3.border).frame(height: 1) }
+    }
+}
+
+/// A Mac action was blocked by macOS because Notchbee may not control that app.
+private struct AutomationDeniedNotice: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "hand.raised.fill").font(.system(size: 12)).foregroundStyle(T3.warning)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("macOS blocked this action")
+                    .font(.system(size: T3.small + 0.5, weight: .semibold)).foregroundStyle(T3.foreground)
+                Text("\(Product.name) isn't allowed to control that app. Allow it under Privacy & Security → Automation, then ask the agent to try again.")
+                    .font(.system(size: T3.small)).foregroundStyle(T3.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Automation settings") { ActionsSettingsPage.openAutomationSettings() }
+                    .buttonStyle(.bordered).controlSize(.small).clickableCursor()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(T3.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(T3.warning.opacity(0.28), lineWidth: 1))
     }
 }
 

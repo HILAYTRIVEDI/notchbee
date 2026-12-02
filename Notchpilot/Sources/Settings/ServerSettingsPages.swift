@@ -22,11 +22,11 @@ struct GeneralSettingsPage: View {
                             loginError = nil
                         } catch { loginError = error.localizedDescription }
                         login = SMAppService.mainApp.status == .enabled
-                    })).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    })).labelsHidden().toggleStyle(.switch).controlSize(.small).clickableCursor()
                 }
                 if SMAppService.mainApp.status == .requiresApproval {
                     SettingsRow(title: "Login item needs approval", showsDivider: false) {
-                        Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                        Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }.clickableCursor()
                     }
                 }
             }
@@ -36,13 +36,13 @@ struct GeneralSettingsPage: View {
                     Toggle("Automatically check for updates", isOn: Binding(
                         get: { AppMaintenance.updates.updater.automaticallyChecksForUpdates },
                         set: { AppMaintenance.updates.updater.automaticallyChecksForUpdates = $0 }
-                    )).labelsHidden().toggleStyle(.switch)
+                    )).labelsHidden().toggleStyle(.switch).clickableCursor()
                 }
                 SettingsRow(title: "Software updates") {
-                    Button("Check for Updates…") { AppMaintenance.updates.checkForUpdates(nil) }
+                    Button("Check for Updates…") { AppMaintenance.updates.checkForUpdates(nil) }.clickableCursor()
                 }
                 SettingsRow(title: "Diagnostics", showsDivider: false) {
-                    Button("Copy diagnostics") { AppMaintenance.copyDiagnostics(connection: connection) }
+                    Button("Copy diagnostics") { AppMaintenance.copyDiagnostics(connection: connection) }.clickableCursor()
                 }
             }
             SettingsSection(title: "Agents") {
@@ -58,7 +58,7 @@ struct GeneralSettingsPage: View {
             }
             SettingsSection {
                 SettingsRow(title: "Welcome tour", help: "Revisit setup for providers, defaults and permissions.", showsDivider: false) {
-                    Button("Open onboarding", action: openOnboarding)
+                    Button("Open onboarding", action: openOnboarding).clickableCursor()
                 }
             }
             SettingsStatusLine(model: model)
@@ -70,7 +70,7 @@ struct AppearanceSettingsPage: View {
     var body: some View {
         SettingsPage(title: "Appearance", subtitle: "Customize the notch and thread view.") {
             SettingsSection(title: "Notch") {
-                NotchAppearancePicker()
+                NotchAppearancePicker().clickableCursor()
                 AppToggleRow(key: ProviderUsageHeadline.defaultsKey, title: "Show usage in the notch", defaultValue: true)
             }
             SettingsSection(title: "Thread view") {
@@ -103,7 +103,7 @@ struct NotificationSettingsPage: View {
             SettingsSection {
                 SettingsRow(title: "Test notification", help: testResult?.message, showsDivider: false) {
                     if testResult == .blocked {
-                        Button("Open System Settings", action: SystemNotifications.openSystemSettings)
+                        Button("Open System Settings", action: SystemNotifications.openSystemSettings).clickableCursor()
                     }
                     Button("Send Test") {
                         testing = true
@@ -112,7 +112,7 @@ struct NotificationSettingsPage: View {
                             testing = false
                         }
                     }
-                    .disabled(testing)
+                    .disabled(testing).clickableCursor()
                 }
             }
             SettingsSection(title: "Sounds") {
@@ -138,17 +138,17 @@ struct ModelsSettingsPage: View {
                     Picker("Default project", selection: $defaultProject) {
                         Text("Quick session").tag("")
                         ForEach(projects) { Text($0.name).tag($0.id) }
-                    }.labelsHidden().frame(width: 230)
+                    }.labelsHidden().frame(width: 230).clickableCursor()
                 }
                 SettingsRow(title: "Default model", help: "Used when a thread is created without choosing one.") {
                     ModelSelectionPicker(providers: model.providers, selection: model.settings.selection("defaultModelSelection")) {
                         model.setSelection("defaultModelSelection", $0)
-                    }
+                    }.clickableCursor()
                 }
                 SettingsRow(title: "Fallback model", help: "Used when the default model is unavailable.",
                             onReset: model.settings.selection("fallbackModelSelection") == nil ? nil : { model.reset("fallbackModelSelection") }) {
                     ModelSelectionPicker(providers: model.providers, selection: model.settings.selection("fallbackModelSelection"),
-                                         noneLabel: "None") { model.setSelection("fallbackModelSelection", $0) }
+                                         noneLabel: "None") { model.setSelection("fallbackModelSelection", $0) }.clickableCursor()
                 }
                 ServerChoiceRow(model: model, key: "defaultRuntimeMode", title: "Approval mode",
                                 help: "How much agents may do before asking.",
@@ -159,12 +159,12 @@ struct ModelsSettingsPage: View {
                 SettingsRow(title: "Text-generation model") {
                     ModelSelectionPicker(providers: model.providers.filter { $0.enabled }, selection: model.settings.selection("textGenerationModelSelection")) {
                         if let selection = $0 { model.setSelection("textGenerationModelSelection", selection) }
-                    }
+                    }.clickableCursor()
                 }
                 SettingsRow(title: "Dictation cleanup model", help: "Cleans transcripts in Clean mode.",
                             onReset: model.settings.selection("speechPostProcessingModelSelection") == nil ? nil : { model.reset("speechPostProcessingModelSelection") }) {
                     ModelSelectionPicker(providers: model.providers, selection: model.settings.selection("speechPostProcessingModelSelection"),
-                                         noneLabel: "Same as text generation") { model.setSelection("speechPostProcessingModelSelection", $0) }
+                                         noneLabel: "Same as text generation") { model.setSelection("speechPostProcessingModelSelection", $0) }.clickableCursor()
                 }
                 ServerTextRow(model: model, key: "threadTitleInstructions", title: "Thread title instructions",
                               help: "Extra guidance for generated titles.", placeholder: "Optional", width: 260)
@@ -190,7 +190,7 @@ struct ThreadsSettingsPage: View {
                     Picker("Resolve idle threads after", selection: autoSettle) {
                         Text("Never").tag(0)
                         ForEach([1, 2, 3, 7, 14, 30, 60, 90], id: \.self) { Text($0 == 1 ? "1 day" : "\($0) days").tag($0) }
-                    }.labelsHidden().frame(width: 140)
+                    }.labelsHidden().frame(width: 140).clickableCursor()
                 }
                 ServerToggleRow(model: model, key: "sidebarAutoSettleOnMerge", title: "Resolve when the pull request merges")
                 ServerToggleRow(model: model, key: "sidebarAutoSettleKeepPullRequests", title: "Keep threads with open pull requests")
@@ -239,7 +239,7 @@ struct GitSettingsPage: View {
                             onReset: model.isDefault("automaticGitFetchInterval") ? nil : { model.reset("automaticGitFetchInterval") }) {
                     Picker("Fetch interval", selection: fetchSeconds) {
                         ForEach([15, 30, 60, 120, 300, 900], id: \.self) { Text($0 < 60 ? "\($0) seconds" : "\($0 / 60) min").tag($0) }
-                    }.labelsHidden().frame(width: 140)
+                    }.labelsHidden().frame(width: 140).clickableCursor()
                 }
             }
             SettingsSection(title: "Branches & pull requests") {

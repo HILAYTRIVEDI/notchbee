@@ -30,7 +30,7 @@ struct ProviderControls: View {
             } else if let p = provider {
                 Picker("Provider", selection: Binding(get: { p.id }, set: { selectedID = $0; message = "" })) {
                     ForEach(choices) { Text($0.name).tag($0.id) }
-                }
+                }.clickableCursor()
                 status(p)
                 modelControls(p)
             } else if settings != nil {
@@ -41,11 +41,11 @@ struct ProviderControls: View {
                     run { service in
                         for p in choices { try await service.refreshProvider(id: p.id) }
                     }
-                }
+                }.clickableCursor()
             } else if let p = provider {
-                Button("Check again") { run { try await $0.refreshProvider(id: p.id) } }
+                Button("Check again") { run { try await $0.refreshProvider(id: p.id) } }.clickableCursor()
             } else if settings == nil {
-                Button("Reload providers") { run { _ in } }
+                Button("Reload providers") { run { _ in } }.clickableCursor()
             }
             if working { ProgressView().controlSize(.small) }
             if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
@@ -74,10 +74,10 @@ struct ProviderControls: View {
 
     @ViewBuilder private func commands(_ p: ProviderSettings) -> some View {
         if p.sdkRequired {
-            Button("Review SDK download…") { downloadSDK = p }
+            Button("Review SDK download…") { downloadSDK = p }.clickableCursor()
         }
         if !p.installed && p.canInstall {
-            Button("Install " + p.name) { run { try await $0.installProvider(id: p.id) } }
+            Button("Install " + p.name) { run { try await $0.installProvider(id: p.id) } }.clickableCursor()
         }
         if !p.installed, let command = p.installCommand { commandRow(command) }
         if p.auth != "authenticated", let command = p.loginCommand {
@@ -85,7 +85,7 @@ struct ProviderControls: View {
             if p.driver == "pi" { Text("Then enter /login in Pi.").font(.caption) }
         }
         if let address = p.documentationURL, let url = URL(string: address), url.scheme == "https" {
-            Link("Setup instructions", destination: url)
+            Link("Setup instructions", destination: url).clickableCursor()
         }
     }
 
@@ -95,7 +95,7 @@ struct ProviderControls: View {
             Button("Copy", systemImage: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(command, forType: .string)
-            }.labelStyle(.iconOnly)
+            }.labelStyle(.iconOnly).clickableCursor()
         }
     }
 
@@ -109,9 +109,9 @@ struct ProviderControls: View {
                 save(.init(instanceId: p.id, model: id))
             })) {
                 ForEach(p.models) { Text($0.name).tag($0.id) }
-            }
+            }.clickableCursor()
             if current == nil {
-                Button("Use for new threads") { save(.init(instanceId: p.id, model: modelID)) }
+                Button("Use for new threads") { save(.init(instanceId: p.id, model: modelID)) }.clickableCursor()
             }
             ForEach(p.models.first { $0.id == modelID }?.options ?? []) { option in
                 let values = current?.options ?? []
@@ -121,14 +121,14 @@ struct ProviderControls: View {
                     save(.init(instanceId: p.id, model: modelID, options: options))
                 }
                 if option.type == "boolean" {
-                    Toggle(Product.displayText(option.label), isOn: Binding(get: { value == .toggle(true) }, set: { update(.toggle($0)) }))
+                    Toggle(Product.displayText(option.label), isOn: Binding(get: { value == .toggle(true) }, set: { update(.toggle($0)) })).clickableCursor()
                 } else if let choices = option.options {
                     Picker(Product.displayText(option.label), selection: Binding(get: {
                         if case .choice(let id) = value { return id }
                         return choices.first { $0.isDefault == true }?.id ?? choices.first?.id ?? ""
                     }, set: { update(.choice($0)) })) {
                         ForEach(choices) { Text(Product.displayText($0.label)).tag($0.id) }
-                    }
+                    }.clickableCursor()
                 }
             }
         }
@@ -168,11 +168,11 @@ struct ProviderSDKConsent: View {
             Text("Download provider SDK?").font(.headline)
             Text("\(Product.name) will download \(sdk.packageName) \(sdk.version) by \(sdk.vendor) from registry.npmjs.org and install it in your local engine data.")
                 .fixedSize(horizontal: false, vertical: true)
-            Link("\(sdk.vendor) license and terms", destination: sdk.terms)
+            Link("\(sdk.vendor) license and terms", destination: sdk.terms).clickableCursor()
             HStack {
                 Spacer()
-                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Download and enable", action: accept)
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction).clickableCursor()
+                Button("Download and enable", action: accept).clickableCursor()
             }
         }
         .padding(20)

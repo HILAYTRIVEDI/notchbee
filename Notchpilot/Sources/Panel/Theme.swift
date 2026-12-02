@@ -204,19 +204,75 @@ struct ProviderBadge: View {
     }
 }
 
-/// Shows the pointing-hand cursor over a clickable area. The notch panel never becomes key, so the cursor-rect
-/// based `pointerStyle` alone is not enough; the hover push/pop covers the non-key case.
+/// Which clickable areas the pointer is over right now, and the one place that turns that into a cursor.
+///
+/// Why not `NSCursor.push`/`pop` per view: the notch panel is a non-activating panel that is almost never key.
+/// A non-key window gets no cursor-rect updates, and selectable text (`.textSelection`) is an NSTextField
+/// whose own cursor rect says I-beam. AppKit re-applies that I-beam on every mouse move and `cursorUpdate`,
+/// after a pushed cursor, and an unmatched pop could leave a stale cursor on the stack. So views only
+/// register that they are hovered; `NotchPanel` asks `apply` after every mouse event, once AppKit has had
+/// its say, and the answer is a pure function of the registry and the view under the pointer.
+@MainActor
+final class ClickableRegistry {
+    static let shared = ClickableRegistry()
+
+    private var hovered: Set<UUID> = []
+    /// Set by the panel: re-evaluates the cursor right away when the hovered set changes.
+    var changed: () -> Void = {}
+
+    var isHovering: Bool { !hovered.isEmpty }
+
+    func set(_ id: UUID, hovering: Bool) {
+        let did = hovering ? hovered.insert(id).inserted : hovered.remove(id) != nil
+        if did { changed() }
+    }
+
+    func reset() {
+        guard !hovered.isEmpty else { return }
+        hovered.removeAll()
+        changed()
+    }
+
+    /// Whether the deepest view under the pointer is a text input, where the I-beam is right.
+    static func isTextInput(_ view: NSView?) -> Bool {
+        var current = view
+        while let candidate = current {
+            if let text = candidate as? NSTextView { return text.isEditable }
+            if let field = candidate as? NSTextField { return field.isEditable }
+            current = candidate.superview
+        }
+        return false
+    }
+
+    /// Whether the view under the pointer is selectable text, which keeps its own I-beam unless it sits in
+    /// a clickable area.
+    static func isSelectableText(_ view: NSView?) -> Bool {
+        var current = view
+        while let candidate = current {
+            if let text = candidate as? NSTextView { return text.isSelectable }
+            if let field = candidate as? NSTextField { return field.isSelectable }
+            current = candidate.superview
+        }
+        return false
+    }
+
+    /// The cursor the pointer should have over `view`, or `nil` to leave whatever AppKit chose.
+    func cursor(over view: NSView?) -> NSCursor? {
+        if Self.isTextInput(view) { return nil }
+        if isHovering { return .pointingHand }
+        return Self.isSelectableText(view) ? nil : .arrow
+    }
+}
+
+/// Shows the pointing-hand cursor over a clickable area. Apply it to anything that reacts to a click.
 private struct ClickableCursor: ViewModifier {
-    @State private var pushed = false
+    @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
             .pointerStyle(.link)
-            .onHover { inside in
-                if inside, !pushed { NSCursor.pointingHand.push(); pushed = true }
-                else if !inside, pushed { NSCursor.pop(); pushed = false }
-            }
-            .onDisappear { if pushed { NSCursor.pop(); pushed = false } }
+            .onHover { ClickableRegistry.shared.set(id, hovering: $0) }
+            .onDisappear { ClickableRegistry.shared.set(id, hovering: false) }
     }
 }
 

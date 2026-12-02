@@ -35,6 +35,60 @@ public enum AgentConnection: Sendable, Equatable {
     case connected
 }
 
+/// One exact value a Mac action will run with. Shown verbatim: never abbreviated, never rebranded.
+public struct MacActionField: Sendable, Equatable, Decodable {
+    public let label: String
+    public let value: String
+
+    public init(label: String, value: String) {
+        self.label = label
+        self.value = value
+    }
+}
+
+/// What the engine says an approved Mac action will do. Its presence on an approval marks it as a Mac action.
+public struct MacActionApproval: Sendable, Equatable, Decodable {
+    public let label: String
+    public let payload: [MacActionField]
+    /// The agent's own reason, kept apart from the payload.
+    public let reason: String?
+    /// Raw AppleScript: the one kind that must be read in full before it can be approved.
+    public let isRawScript: Bool
+
+    public init(label: String, payload: [MacActionField] = [], reason: String? = nil, isRawScript: Bool = false) {
+        self.label = label
+        self.payload = payload
+        self.reason = reason
+        self.isRawScript = isRawScript
+    }
+
+    private enum CodingKeys: String, CodingKey { case label, payload, reason, isRawScript }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        label = try fields.decode(String.self, forKey: .label)
+        payload = (try? fields.decodeIfPresent([MacActionField].self, forKey: .payload)) ?? []
+        reason = (try? fields.decodeIfPresent(String.self, forKey: .reason)).flatMap { $0 }
+        isRawScript = (try? fields.decodeIfPresent(Bool.self, forKey: .isRawScript)) == true
+    }
+}
+
+/// Which raw scripts the user has read to the end (or opened in full). Approve stays off until then.
+public struct ScriptReviewGate: Sendable, Equatable {
+    public private(set) var reviewed: Set<String> = []
+
+    public init() {}
+
+    public mutating func markReviewed(_ requestID: String) { reviewed.insert(requestID) }
+    public mutating func forget(_ requestID: String) { reviewed.remove(requestID) }
+
+    public func canApprove(_ request: ApprovalRequest) -> Bool {
+        guard request.canApprove else { return false }
+        guard request.macAction?.isRawScript == true else { return true }
+        return reviewed.contains(request.id)
+    }
+}
+
 public struct ApprovalRequest: Identifiable, Sendable, Equatable {
     public let id: String
     public let threadId: String
@@ -48,11 +102,15 @@ public struct ApprovalRequest: Identifiable, Sendable, Equatable {
     public let parentThreadId: String?
     /// The subagent's own title, when the request came from one.
     public let subagentName: String?
+    /// Set when this is a Mac action: the card shows these fields instead of `command` and `context`.
+    public let macAction: MacActionApproval?
 
     public init(
         id: String, threadId: String, sessionName: String, toolName: String, command: String,
-        context: String? = nil, canApprove: Bool = true, parentThreadId: String? = nil, subagentName: String? = nil
+        context: String? = nil, canApprove: Bool = true, parentThreadId: String? = nil, subagentName: String? = nil,
+        macAction: MacActionApproval? = nil
     ) {
+        self.macAction = macAction
         self.parentThreadId = parentThreadId
         self.subagentName = subagentName
         self.id = id
@@ -68,6 +126,9 @@ public struct ApprovalRequest: Identifiable, Sendable, Equatable {
 public extension ApprovalRequest {
     /// The session whose row and card this request belongs on: the parent for a subagent's request.
     var sessionThreadId: String { parentThreadId ?? threadId }
+    /// Whether the macOS banner or ⌘↵ may approve this request. Mac actions are approved only from the notch,
+    /// where the full payload is on screen.
+    var canApproveOutsideNotch: Bool { canApprove && macAction == nil }
     func concerns(_ threadID: String?) -> Bool { threadID != nil && (threadId == threadID || sessionThreadId == threadID) }
 }
 

@@ -32,6 +32,7 @@ struct NotchView: View {
     @AppStorage("launchExpanded") private var launchExpanded = false
     @State private var launchesAtLogin = SMAppService.mainApp.status == .enabled
     @State private var approvalHeight: CGFloat = 54
+    @State private var scriptGate = ScriptReviewGate()
     @AppStorage(NotchAppearance.defaultsKey) private var appearance = NotchAppearance.glass
     @AppStorage(ProviderUsageHeadline.defaultsKey) private var showUsage = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -464,7 +465,7 @@ struct NotchView: View {
         .padding(.horizontal, 14)
         .frame(height: 56)
         .contentShape(Rectangle())
-        .onTapGesture { showWorkspace(preferred: id) }
+        .onTapGesture { showWorkspace(preferred: id) }.clickableCursor()
         .frame(width: layout.shape(for: .peek, peekHeight: 56).width - 2 * layout.topEar)
         .padding(.top, layout.notchHeight)
         .accessibilityElement(children: .combine)
@@ -844,7 +845,7 @@ struct NotchView: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .fixedSize()
+            .fixedSize().clickableCursor()
         }
     }
 
@@ -858,7 +859,7 @@ struct NotchView: View {
             Toggle("Show resolved", isOn: Binding(get: { snapshot.showResolved }, set: { _ in state.apply(.toggleShowResolved) }))
                 .toggleStyle(.checkbox)
                 .font(.system(size: T3.caption))
-                .foregroundStyle(T3.muted)
+                .foregroundStyle(T3.muted).clickableCursor()
             Spacer()
         }
         if let actionError { feedback(actionError) }
@@ -959,7 +960,7 @@ struct NotchView: View {
                 Spacer(minLength: 0)
                 if session.status == .running && (session.isArchived || managing != nil) {
                     Button("Stop", systemImage: "stop.fill") { mutate(session.id, .stop) }
-                        .disabled(!connected || busy)
+                        .disabled(!connected || busy).clickableCursor()
                 }
                 if !isSubagentSession { threadResolveButton(session) }
                 threadMenu(session)
@@ -980,8 +981,8 @@ struct NotchView: View {
             if case .rename = managing {
                 HStack {
                     editor($titleDraft, placeholder: "Thread name", multiline: false) { rename(session.id) }
-                    Button("Save") { rename(session.id) }.disabled(titleDraft.trimmed.isEmpty || !connected || busy)
-                    Button("Cancel") { managing = nil }
+                    Button("Save") { rename(session.id) }.disabled(titleDraft.trimmed.isEmpty || !connected || busy).clickableCursor()
+                    Button("Cancel") { managing = nil }.clickableCursor()
                 }
             }
             if case .delete = managing {
@@ -989,8 +990,8 @@ struct NotchView: View {
                     Text("Permanently delete this thread?").fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Delete", role: .destructive) { mutate(session.id, .delete) }
-                        .disabled(!connected || busy)
-                    Button("Cancel") { managing = nil }
+                        .disabled(!connected || busy).clickableCursor()
+                    Button("Cancel") { managing = nil }.clickableCursor()
                 }
             }
             if let actionError { feedback(actionError).lineLimit(3).help(actionError) }
@@ -1084,7 +1085,7 @@ struct NotchView: View {
                 Button("Retry") {
                     if let id = snapshot.openThreadID { backend()?.setSessionDetailsVisible(true, sessionId: id) }
                 }
-                .disabled(!connected)
+                .disabled(!connected).clickableCursor()
             }
         }
     }
@@ -1206,6 +1207,18 @@ struct NotchView: View {
         VStack(spacing: 7) {
             if !approvals.isEmpty, let error = snapshot.approvalError { feedback(error) }
             ForEach(approvals) { request in
+                if let mac = request.macAction {
+                    MacActionApprovalView(
+                        request: request, action: mac,
+                        sessionLine: request.subagentName.map { isThread ? "Subagent · \($0)" : "\(request.sessionName) · Subagent \($0)" }
+                            ?? (isThread ? nil : request.sessionName),
+                        canApprove: connected && scriptGate.canApprove(request),
+                        markReviewed: { scriptGate.markReviewed(request.id) },
+                        respond: { respond(request, $0) }
+                    )
+                    .disabled(!connected)
+                    .id(request.id)
+                } else {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "shield.lefthalf.filled").foregroundStyle(T3.warning)
@@ -1249,6 +1262,7 @@ struct NotchView: View {
                 .padding(10)
                 .background(T3.warning.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(T3.warning.opacity(0.30), lineWidth: 1))
+                }
             }
         }
     }
@@ -1361,7 +1375,7 @@ struct NotchView: View {
                             ForEach(projectChoices) { Text($0.name).tag($0.id) }
                         }
                         .pickerStyle(.inline)
-                        .labelsHidden()
+                        .labelsHidden().clickableCursor()
                     }
                     PickerChip(icon: "cpu", title: "Provider", value: ready ? provider?.name ?? "Choose" : placeholder,
                                loading: catalog.loading) {
@@ -1373,7 +1387,7 @@ struct NotchView: View {
                             ForEach(providers) { Text($0.name).tag($0.id) }
                         }
                         .pickerStyle(.inline)
-                        .labelsHidden()
+                        .labelsHidden().clickableCursor()
                     }
                     .disabled(!ready)
                 }
@@ -1385,7 +1399,7 @@ struct NotchView: View {
                             ForEach(provider?.models ?? []) { Text($0.name).tag($0.id) }
                         }
                         .pickerStyle(.inline)
-                        .labelsHidden()
+                        .labelsHidden().clickableCursor()
                     }
                     .disabled(!ready)
                     PickerChip(icon: "shield.lefthalf.filled", title: "Runtime",
@@ -1394,7 +1408,7 @@ struct NotchView: View {
                             ForEach(provider?.runtimeModes ?? [.approvalRequired], id: \.self) { Text($0.label).tag($0) }
                         }
                         .pickerStyle(.inline)
-                        .labelsHidden()
+                        .labelsHidden().clickableCursor()
                     }
                     .disabled(!ready)
                 }
@@ -1425,14 +1439,14 @@ struct NotchView: View {
                 Text("Live").tag("Live")
                 Text("Fake").tag("Fake")
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.segmented).clickableCursor()
             #endif
             HStack {
                 Text("Settings")
                 Spacer()
-                Button("Open Settings…", action: showHotkeyRecorder)
+                Button("Open Settings…", action: showHotkeyRecorder).clickableCursor()
             }
-            Toggle("Start with panel expanded", isOn: $launchExpanded)
+            Toggle("Start with panel expanded", isOn: $launchExpanded).clickableCursor()
             Button {
                 setLaunchAtLogin(!launchesAtLogin)
             } label: {
@@ -1441,7 +1455,7 @@ struct NotchView: View {
             .buttonStyle(.plain).clickableCursor()
             .accessibilityValue(launchesAtLogin ? "On" : "Off")
             if SMAppService.mainApp.status == .requiresApproval {
-                Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
+                Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }.clickableCursor()
             }
             if let actionError { feedback(actionError) }
         }
@@ -1714,14 +1728,14 @@ struct NotchView: View {
                     }
                     .labelsHidden()
                     .accessibilityLabel("Send to")
-                    .help(dictation.newThread ? "Create a thread in the last active thread's project" : destination.title)
+                    .help(dictation.newThread ? "Create a thread in the last active thread's project" : destination.title).clickableCursor()
                 } else if let project = dictation.newThreadProject {
                     Text("New thread in \(project.name)").lineLimit(1)
                 } else {
                     Text(dictation.isConnected ? "No project available" : "Connect to the server").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Cancel", action: dictation.cancel)
+                Button("Cancel", action: dictation.cancel).clickableCursor()
                 Button("Send to provider", action: dictation.send)
                     .buttonStyle(.borderedProminent).clickableCursor()
                     .disabled(!dictation.canSend)
@@ -1730,13 +1744,14 @@ struct NotchView: View {
         case .result:
             HStack {
                 Spacer()
-                Button("Dismiss", action: dictation.cancel)
+                Button("Dismiss", action: dictation.cancel).clickableCursor()
                 Button("Insert result", action: dictation.insertResult)
                     .buttonStyle(.borderedProminent).clickableCursor()
             }
             .padding(.top, 4)
         case .notice where status.offersAccessibility:
             Button("Allow Accessibility…", action: FocusedDictationTarget.requestAccessibility)
+                .clickableCursor()
                 .frame(maxWidth: .infinity, alignment: .leading)
         default:
             EmptyView()
@@ -1769,9 +1784,9 @@ struct NotchView: View {
             .buttonStyle(.plain).clickableCursor()
             .help("Edit voice command")
             HStack {
-                Button("Cancel", action: voice.cancel).controlSize(.small)
+                Button("Cancel", action: voice.cancel).controlSize(.small).clickableCursor()
                 Spacer()
-                Button("Edit", action: voice.edit).controlSize(.small)
+                Button("Edit", action: voice.edit).controlSize(.small).clickableCursor()
                 Button("Send", action: voice.submit)
                     .buttonStyle(.borderedProminent).clickableCursor()
                     .controlSize(.small)
@@ -2038,7 +2053,10 @@ private struct HoverSessionRow: View {
     @ViewBuilder private var actions: some View {
         HStack(spacing: 6) {
             if let request {
-                if request.canApprove {
+                if request.macAction != nil {
+                    // A Mac action is approved only where its full payload is on screen.
+                    Button("Review", action: open).buttonStyle(.borderedProminent).clickableCursor()
+                } else if request.canApprove {
                     Button("Approve") { respond(request, .accepted) }.buttonStyle(.borderedProminent).clickableCursor()
                 }
                 Button("Deny") { respond(request, .declined) }
@@ -2054,6 +2072,7 @@ private struct HoverSessionRow: View {
         }
         .controlSize(.small)
         .fixedSize()
+        .clickableCursor()
     }
 }
 

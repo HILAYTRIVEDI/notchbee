@@ -119,6 +119,40 @@ public enum PromotedSubagent {
         guard text.hasPrefix(contextOpen), let end = text.range(of: contextClose) else { return text }
         return String(text[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    private static func precedes(_ lhs: ConversationEntry, _ rhs: ConversationEntry) -> Bool {
+        (lhs.timestamp, lhs.id) < (rhs.timestamp, rhs.id)
+    }
+
+    private static func stripped(_ entry: ConversationEntry) -> ConversationEntry {
+        let text = strippingContext(from: entry.text)
+        guard text != entry.text else { return entry }
+        return ConversationEntry(id: entry.id, kind: entry.kind, text: text, timestamp: entry.timestamp,
+                                 status: entry.status, streaming: entry.streaming, detail: entry.detail,
+                                 attachments: entry.attachments)
+    }
+
+    /// Drops the context block from the first user message of a promoted thread, and from nothing else:
+    /// a user who pastes the same tags into a later message, or into any other thread, sees them.
+    public static func strippingFirstContext(in entries: [ConversationEntry], threadID: String) -> [ConversationEntry] {
+        guard isTwin(threadID) else { return entries }
+        var first: Int?
+        for (index, entry) in entries.enumerated() where entry.kind == .user {
+            if first.map({ precedes(entry, entries[$0]) }) ?? true { first = index }
+        }
+        guard let first else { return entries }
+        var result = entries
+        result[first] = stripped(entries[first])
+        return result
+    }
+
+    /// The entry to show for a live `entry` arriving in thread `threadID`, given what the thread already has.
+    public static func displayEntry(_ entry: ConversationEntry, threadID: String,
+                                    existing: [ConversationEntry]) -> ConversationEntry {
+        guard isTwin(threadID), entry.kind == .user else { return entry }
+        let earlier = existing.contains { $0.kind == .user && $0.id != entry.id && precedes($0, entry) }
+        return earlier ? entry : stripped(entry)
+    }
 }
 
 extension SubagentInfo {

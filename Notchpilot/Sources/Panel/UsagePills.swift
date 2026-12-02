@@ -100,6 +100,8 @@ final class UsagePopover {
     private var pointerOnGroup = false
     private var dismissal: Task<Void, Never>?
 
+    func owns(_ other: NSWindow) -> Bool { window === other }
+
     var containsPointer: Bool {
         window?.isVisible == true && window?.frame.contains(NSEvent.mouseLocation) == true
     }

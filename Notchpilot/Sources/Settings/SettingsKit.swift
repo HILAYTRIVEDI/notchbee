@@ -198,7 +198,7 @@ struct ServerToggleRow: View {
     var body: some View {
         SettingsRow(title: title, help: help, onReset: model.isDefault(key) ? nil : { model.reset(key) }) {
             Toggle(title, isOn: Binding(get: { model.bool(key) }, set: { model.set(key, .bool($0)) }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .labelsHidden().toggleStyle(.switch).controlSize(.small).clickableCursor()
         }
     }
 }
@@ -226,7 +226,7 @@ struct ServerChoiceRow: View {
                 if let unsetLabel { Text(unsetLabel).tag("") }
                 ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
             }
-            .labelsHidden().frame(width: 190)
+            .labelsHidden().frame(width: 190).clickableCursor()
         }
     }
 }
@@ -278,7 +278,7 @@ struct AppToggleRow: View {
 
     var body: some View {
         SettingsRow(title: title, help: help, onReset: value == defaultValue ? nil : { value = defaultValue }) {
-            Toggle(title, isOn: $value).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            Toggle(title, isOn: $value).labelsHidden().toggleStyle(.switch).controlSize(.small).clickableCursor()
         }
     }
 }
@@ -323,6 +323,6 @@ struct ModelSelectionPicker: View {
                 }
             }
         }
-        .labelsHidden().frame(width: 230)
+        .labelsHidden().frame(width: 230).clickableCursor()
     }
 }

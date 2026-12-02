@@ -205,6 +205,8 @@ public struct ConversationDetail: Equatable, Sendable {
     public var steps: [Step] = []
     public var endTimestamp: String?
     public var failed = false
+    /// A Mac action's result says macOS blocked Notchbee from controlling the app.
+    public var automationDenied = false
     /// Provider tool name for `.other` tools (for example `Task` or `mcp__browser__click`).
     public var toolName: String?
     /// Set on `.subagent` entries.
@@ -212,7 +214,7 @@ public struct ConversationDetail: Equatable, Sendable {
 
     public init(tool: Tool = .other, title: String = "", toolName: String? = nil, output: String? = nil, exitCode: Int? = nil,
                 additions: Int? = nil, deletions: Int? = nil, diff: String? = nil, files: [FileChange] = [],
-                steps: [Step] = [], endTimestamp: String? = nil, failed: Bool = false) {
+                steps: [Step] = [], endTimestamp: String? = nil, failed: Bool = false, automationDenied: Bool = false) {
         self.tool = tool
         self.title = title
         self.toolName = toolName
@@ -225,6 +227,7 @@ public struct ConversationDetail: Equatable, Sendable {
         self.steps = steps
         self.endTimestamp = endTimestamp
         self.failed = failed
+        self.automationDenied = automationDenied
     }
 }
 

@@ -156,7 +156,7 @@ struct UsagePage: View {
                     }
                 }
                 .disabled(model.loading)
-                .help("Refresh pricing and provider limits")
+                .help("Refresh pricing and provider limits").clickableCursor()
             }
             if let failure = model.failure {
                 Label(failure, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundStyle(T3.warning)

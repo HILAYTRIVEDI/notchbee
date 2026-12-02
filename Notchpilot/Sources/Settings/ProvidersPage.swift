@@ -90,7 +90,7 @@ struct ProvidersPage: View {
             }
             .help("Check providers again")
             .accessibilityLabel("Refresh providers")
-            .disabled(working)
+            .disabled(working).clickableCursor()
             Button("Update all") {
                 let targets = updatable
                 run { service in
@@ -99,9 +99,9 @@ struct ProvidersPage: View {
                 }
             }
             .disabled(updatable.isEmpty || working)
-            .help(updatable.isEmpty ? "All providers are up to date" : "Update \(updatable.count) provider\(updatable.count == 1 ? "" : "s")")
+            .help(updatable.isEmpty ? "All providers are up to date" : "Update \(updatable.count) provider\(updatable.count == 1 ? "" : "s")").clickableCursor()
             Button { showsAdd = true } label: { Label("Add provider", systemImage: "plus") }
-                .disabled(working)
+                .disabled(working).clickableCursor()
         }
         .padding(.horizontal, 22)
         .frame(height: 54)
@@ -194,7 +194,7 @@ private struct ProviderListRow: View {
             }
             .buttonStyle(.plain).clickableCursor()
             Toggle(provider.name, isOn: Binding(get: { provider.enabled && !provider.sdkRequired }, set: toggle))
-                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini).clickableCursor()
         }
         .padding(.horizontal, 9).padding(.vertical, 8)
         .background(selected ? Color.white.opacity(0.10) : hovering ? T3.fill : .clear, in: RoundedRectangle(cornerRadius: 9))
@@ -267,7 +267,7 @@ private struct ProviderDetail: View {
                     .blur(radius: provider.authEmail != nil && !(revealed || hoveringEmail) ? 5 : 0)
                     .animation(.easeOut(duration: 0.12), value: revealed || hoveringEmail)
                     .onHover { hoveringEmail = $0 }
-                    .onTapGesture { revealed.toggle() }
+                    .onTapGesture { revealed.toggle() }.clickableCursor()
                     .help(provider.authEmail == nil ? "" : "Hover or click to reveal")
             }
             SettingsRow(title: "Plan") {
@@ -288,15 +288,15 @@ private struct ProviderDetail: View {
                                 try await service.refreshProviders(instanceID: provider.id)
                             }
                         }
-                        .disabled(!provider.canUpdate)
+                        .disabled(!provider.canUpdate).clickableCursor()
                     }
                     Button { run { try await $0.refreshProviders(instanceID: provider.id) } } label: { Image(systemName: "arrow.clockwise") }
-                        .help("Check this provider again").accessibilityLabel("Check again")
+                        .help("Check this provider again").accessibilityLabel("Check again").clickableCursor()
                 }
             }
             if provider.sdkRequired {
                 SettingsRow(title: "Provider SDK", showsDivider: false) {
-                    Button("Review download…", action: requestSDK)
+                    Button("Review download…", action: requestSDK).clickableCursor()
                 }
             }
         }
@@ -310,8 +310,8 @@ private struct ProviderDetail: View {
             if dirty {
                 HStack {
                     Spacer()
-                    Button("Revert") { drafts = Dictionary(uniqueKeysWithValues: fields.map { ($0.key, stored($0)) }) }
-                    Button("Save changes") { commit() }.buttonStyle(.borderedProminent).tint(T3.primary)
+                    Button("Revert") { drafts = Dictionary(uniqueKeysWithValues: fields.map { ($0.key, stored($0)) }) }.clickableCursor()
+                    Button("Save changes") { commit() }.buttonStyle(.borderedProminent).tint(T3.primary).clickableCursor()
                 }
                 .padding(10)
             }
@@ -340,7 +340,7 @@ private struct ProviderDetail: View {
                 ForEach(sortedChoices(choices), id: \.key) { choice in
                     Text(choice.value).tag(choice.key)
                 }
-            }.labelsHidden().frame(width: 220)
+            }.labelsHidden().frame(width: 220).clickableCursor()
         }
     }
 
@@ -382,7 +382,7 @@ private struct ProviderDetail: View {
                             try await service.updateProvider(id: provider.id, enabled: true, apiKey: credential)
                             try await service.refreshProvider(id: provider.id)
                         }
-                    }.disabled(key.isEmpty)
+                    }.disabled(key.isEmpty).clickableCursor()
                 }
             }
         }
@@ -396,7 +396,7 @@ private struct ProviderDetail: View {
                         run { try await $0.setDefaultModel(.init(instanceId: provider.id, model: id)) }
                     })) { ForEach(provider.models) { Text($0.name).tag($0.id) } }
                     .labelsHidden().frame(width: 210)
-                    .help("Default model for new threads on this provider")
+                    .help("Default model for new threads on this provider").clickableCursor()
                 }
             }
         }
@@ -419,7 +419,7 @@ private struct ProviderDetail: View {
                 if !provider.installed {
                     if provider.canInstall {
                         SettingsRow(title: "Install \(provider.name)", showsDivider: provider.installCommand != nil) {
-                            Button("Install") { run { try await $0.installProvider(id: provider.id) } }
+                            Button("Install") { run { try await $0.installProvider(id: provider.id) } }.clickableCursor()
                         }
                     }
                     if let command = provider.installCommand { commandRow("Install command", command, last: provider.loginCommand == nil) }
@@ -435,7 +435,7 @@ private struct ProviderDetail: View {
                 Text(verbatim: command).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
                 Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(command, forType: .string) } label: {
                     Image(systemName: "doc.on.doc")
-                }.help("Copy").accessibilityLabel("Copy command")
+                }.help("Copy").accessibilityLabel("Copy command").clickableCursor()
             }
         }
     }
@@ -481,14 +481,14 @@ private struct AddProviderSheet: View {
                 .font(.system(size: 12)).foregroundStyle(T3.muted).fixedSize(horizontal: false, vertical: true)
             Picker("Provider", selection: $driver) {
                 ForEach(drivers, id: \.self) { Text(ProviderBrand.label(driver: $0)).tag($0) }
-            }
+            }.clickableCursor()
             TextField("Display name (for example “Codex · Work”)", text: $name).textFieldStyle(.roundedBorder)
             HStack {
                 Spacer()
-                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction).clickableCursor()
                 Button("Add") { add(driver, name.trimmingCharacters(in: .whitespaces)) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).clickableCursor()
             }
         }
         .padding(20).frame(width: 400)

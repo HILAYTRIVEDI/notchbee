@@ -247,7 +247,7 @@ struct NotchAppearancePicker: View {
         Picker("Notch style", selection: $appearance) {
             ForEach(NotchAppearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .pickerStyle(.segmented).clickableCursor()
     }
 }
 

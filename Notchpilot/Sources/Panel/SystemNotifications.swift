@@ -133,7 +133,7 @@ final class SystemNotifications: NSObject, UNUserNotificationCenterDelegate {
         content.categoryIdentifier = Category.view
         if alert.kind == .approval, let id = alert.requestID {
             content.userInfo["requestID"] = id
-            content.categoryIdentifier = approval?.canApprove == true ? Category.approval : Category.review
+            content.categoryIdentifier = approval?.canApproveOutsideNotch == true ? Category.approval : Category.review
         }
         _ = await post(content, identifier: alert.id)
     }
