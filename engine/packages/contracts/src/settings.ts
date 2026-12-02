@@ -21,6 +21,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { MacActionsSettings, MacActionsSettingsPatch } from "./macActions.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
@@ -1558,6 +1559,11 @@ export const ServerSettings = Schema.Struct({
 
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
+
+  /** Mac actions agents can request over MCP; each call still needs the user's approval. */
+  macActions: MacActionsSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(MacActionsSettings)({}))),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -1936,6 +1942,8 @@ export const ServerSettingsPatch = Schema.Struct({
   usageModelAliases: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
+  /** Merges per field; `shortcuts` replaces the whole allowlist. */
+  macActions: Schema.optionalKey(MacActionsSettingsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

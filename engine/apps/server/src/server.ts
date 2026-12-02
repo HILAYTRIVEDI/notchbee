@@ -714,6 +714,8 @@ const layerMakeRoutes = Layer.mergeAll(
     speechStreamRouteLayer,
   ),
   McpHttpServer.layer.pipe(
+    // The same instance RuntimeRequestService answers through, by layer memoization.
+    Layer.provide(RuntimeLayer.layerMacActionApproval),
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
   ),

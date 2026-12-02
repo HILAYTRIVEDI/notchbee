@@ -1,0 +1,2539 @@
+diff --git a/apps/server/src/macActions/MacActionExecutor.test.ts b/apps/server/src/macActions/MacActionExecutor.test.ts
+new file mode 100644
+index 0000000..3914fd2
+--- /dev/null
++++ b/apps/server/src/macActions/MacActionExecutor.test.ts
+@@ -0,0 +1,296 @@
++import { describe, expect, test } from "bun:test";
++import { type MacActionsSettings, ThreadId } from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as Layer from "effect/Layer";
++
++import * as MacActionApproval from "../orchestration-v2/MacActionApproval.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import { runMacAction } from "./MacActionExecutor.ts";
++import { MacActionRunner, type MacProcessInput, type MacProcessResult } from "./MacActionRunner.ts";
++
++const threadId = ThreadId.make("thread-1");
++
++const ok = (stdout = ""): MacProcessResult => ({
++  stdout,
++  stderr: "",
++  exitCode: 0,
++  timedOut: false,
++  truncated: false,
++});
++
++interface Harness {
++  readonly runs: Array<MacProcessInput>;
++  readonly asked: Array<MacActionApproval.MacActionApprovalRequest>;
++  readonly call: (
++    tool: string,
++    params: Record<string, unknown>,
++    options?: {
++      readonly reason?: string;
++      readonly onAsk?: () => Effect.Effect<void>;
++    },
++  ) => Promise<Exit.Exit<{ readonly output: string }, { readonly message: string }>>;
++}
++
++const harness = (options: {
++  readonly config?: Partial<MacActionsSettings>;
++  /** Settings the user has after the card is answered. */
++  readonly afterApproval?: Partial<MacActionsSettings>;
++  readonly outcome?: MacActionApproval.MacActionApprovalOutcome;
++  readonly run?: (input: MacProcessInput) => MacProcessResult;
++}): Harness => {
++  const runs: Array<MacProcessInput> = [];
++  const asked: Array<MacActionApproval.MacActionApprovalRequest> = [];
++  const call: Harness["call"] = (tool, params, callOptions) =>
++    Effect.runPromise(
++      Effect.gen(function* () {
++        const settings = yield* ServerSettings.ServerSettingsService;
++        const approvals = Layer.succeed(
++          MacActionApproval.MacActionApprovalService,
++          MacActionApproval.MacActionApprovalService.of({
++            request: (input) =>
++              Effect.gen(function* () {
++                asked.push(input);
++                if (options.afterApproval !== undefined) {
++                  yield* settings.updateSettings({ macActions: options.afterApproval });
++                }
++                if (callOptions?.onAsk) yield* callOptions.onAsk();
++                return options.outcome ?? { status: "approved" as const };
++              }),
++            resolve: () => Effect.succeed(false),
++          }),
++        );
++        const runner = Layer.succeed(
++          MacActionRunner,
++          MacActionRunner.of({
++            run: (input) =>
++              Effect.sync(() => {
++                runs.push(input);
++                return options.run ? options.run(input) : ok("done");
++              }),
++          }),
++        );
++        return yield* runMacAction({
++          tool,
++          params,
++          threadId,
++          ...(callOptions?.reason === undefined ? {} : { reason: callOptions.reason }),
++        }).pipe(Effect.provide(Layer.merge(approvals, runner)));
++      }).pipe(
++        Effect.provide(
++          ServerSettings.ServerSettingsService.layerTest({ macActions: options.config }),
++        ),
++        Effect.exit,
++      ),
++    ) as ReturnType<Harness["call"]>;
++  return { runs, asked, call };
++};
++
++const failureMessage = (exit: Exit.Exit<unknown, { readonly message: string }>) => {
++  if (Exit.isSuccess(exit)) throw new Error("expected a failure");
++  const reason = exit.cause.reasons.find((candidate) => candidate._tag === "Fail");
++  if (reason === undefined || reason._tag !== "Fail") throw new Error("expected a typed failure");
++  return reason.error.message;
++};
++
++describe("approval", () => {
++  test("the user is asked first, with what will run, and then it runs", async () => {
++    const h = harness({});
++    const exit = await h.call("mac_open_app", { name: "Safari" }, { reason: "to show the docs" });
++    expect(Exit.isSuccess(exit) && exit.value.output).toBe("done");
++    expect(h.asked).toHaveLength(1);
++    expect(h.asked[0]!.threadId).toBe(threadId);
++    expect(h.asked[0]!.summary).toBe("Open app: Safari");
++    expect(h.asked[0]!.detail).toContain("Safari");
++    expect(h.asked[0]!.detail).toContain("to show the docs");
++    expect(h.runs).toHaveLength(1);
++    expect(h.runs[0]!.command).toBe("/usr/bin/osascript");
++  });
++
++  test("a denial runs nothing and says so", async () => {
++    for (const reason of ["declined", "interrupted", "timed-out", "no-active-turn"] as const) {
++      const h = harness({ outcome: { status: "denied", reason } });
++      const exit = await h.call("mac_open_app", { name: "Safari" });
++      expect(failureMessage(exit)).toContain("Nothing was run");
++      expect(h.runs).toHaveLength(0);
++    }
++  });
++
++  test("every tool asks, whatever it does", async () => {
++    const h = harness({ config: { shortcuts: ["Morning"], rawAppleScript: true } });
++    const calls: Array<[string, Record<string, unknown>]> = [
++      ["mac_open_app", { name: "Safari" }],
++      ["mac_open_url", { url: "https://example.com" }],
++      ["mac_reveal_in_finder", { path: "/tmp" }],
++      ["mac_clipboard_get", {}],
++      ["mac_clipboard_set", { text: "hi" }],
++      ["mac_frontmost_app", {}],
++      ["mac_finder_selection", {}],
++      ["mac_media_control", { app: "Music", command: "pause" }],
++      ["mac_notify", { title: "t", body: "b" }],
++      ["mac_shortcuts_list", {}],
++      ["mac_shortcut_run", { name: "Morning" }],
++      ["mac_run_applescript", { script: "return 1" }],
++    ];
++    for (const [tool, params] of calls) {
++      const before = h.asked.length;
++      const exit = await h.call(tool, params);
++      expect(Exit.isSuccess(exit)).toBe(true);
++      expect(h.asked.length).toBe(before + 1);
++    }
++  });
++
++  test("raw AppleScript shows the whole script on the card", async () => {
++    const h = harness({ config: { rawAppleScript: true } });
++    const script = 'tell application "Finder"\nempty trash\nend tell';
++    await h.call("mac_run_applescript", { script });
++    expect(h.asked[0]!.detail).toContain(script);
++    expect(h.runs[0]!.args).toEqual(["-e", script]);
++  });
++
++  test("a call invalid on its face never reaches the user", async () => {
++    const h = harness({});
++    const exit = await h.call("mac_open_url", { url: "file:///etc/passwd" });
++    expect(failureMessage(exit)).toContain("http, https and mailto");
++    expect(h.asked).toHaveLength(0);
++    expect(h.runs).toHaveLength(0);
++  });
++});
++
++describe("gating", () => {
++  test("a disabled tool is refused without asking or running", async () => {
++    const h = harness({ config: { builtins: { open_app: false } } });
++    const exit = await h.call("mac_open_app", { name: "Safari" });
++    expect(failureMessage(exit)).toContain("turned off");
++    expect(h.asked).toHaveLength(0);
++    expect(h.runs).toHaveLength(0);
++  });
++
++  test("the master switch refuses every tool", async () => {
++    const h = harness({ config: { enabled: false } });
++    const exit = await h.call("mac_notify", { title: "t", body: "b" });
++    expect(Exit.isFailure(exit)).toBe(true);
++    expect(h.runs).toHaveLength(0);
++  });
++
++  test("raw AppleScript is refused while off, even with the call in hand", async () => {
++    const h = harness({});
++    const exit = await h.call("mac_run_applescript", { script: 'do shell script "id"' });
++    expect(failureMessage(exit)).toContain("turned off");
++    expect(h.asked).toHaveLength(0);
++    expect(h.runs).toHaveLength(0);
++  });
++
++  test("turning an action off while its card waits stops it", async () => {
++    const h = harness({ afterApproval: { enabled: false } });
++    const exit = await h.call("mac_open_app", { name: "Safari" });
++    expect(Exit.isFailure(exit)).toBe(true);
++    expect(h.asked).toHaveLength(1);
++    expect(h.runs).toHaveLength(0);
++  });
++
++  test("turning raw AppleScript off while its card waits stops it", async () => {
++    const h = harness({
++      config: { rawAppleScript: true },
++      afterApproval: { rawAppleScript: false },
++    });
++    const exit = await h.call("mac_run_applescript", { script: "return 1" });
++    expect(Exit.isFailure(exit)).toBe(true);
++    expect(h.runs).toHaveLength(0);
++  });
++});
++
++describe("shortcuts", () => {
++  test("the allowlist is enforced", async () => {
++    const h = harness({ config: { shortcuts: ["Morning"] } });
++    const refused = await h.call("mac_shortcut_run", { name: "Delete everything" });
++    expect(failureMessage(refused)).toContain("not one of the Shortcuts the user enabled");
++    expect(h.asked).toHaveLength(0);
++    expect(h.runs).toHaveLength(0);
++
++    const allowed = await h.call("mac_shortcut_run", { name: "Morning" });
++    expect(Exit.isSuccess(allowed)).toBe(true);
++    expect(h.runs).toHaveLength(1);
++    expect(h.runs[0]!.command).toBe("/usr/bin/shortcuts");
++    // The name follows `--`, so it can never be read as an option.
++    expect(h.runs[0]!.args.slice(-2)).toEqual(["--", "Morning"]);
++    expect(h.runs[0]!.args[0]).toBe("run");
++  });
++
++  test("a Shortcut removed while its card waits does not run", async () => {
++    const h = harness({ config: { shortcuts: ["Morning"] }, afterApproval: { shortcuts: [] } });
++    const exit = await h.call("mac_shortcut_run", { name: "Morning" });
++    expect(Exit.isFailure(exit)).toBe(true);
++    expect(h.runs).toHaveLength(0);
++  });
++
++  test("input travels as a file path, not on the command line", async () => {
++    const h = harness({ config: { shortcuts: ["Echo"] } });
++    await h.call("mac_shortcut_run", { name: "Echo", input: "-o /etc/passwd; echo hi" });
++    const args = h.runs[0]!.args;
++    expect(args).toContain("--input-path");
++    expect(args.some((arg) => arg.includes("echo hi"))).toBe(false);
++  });
++
++  test("listing returns only the enabled names", async () => {
++    const h = harness({ config: { shortcuts: ["A", "B"] } });
++    const exit = await h.call("mac_shortcuts_list", {});
++    expect(Exit.isSuccess(exit) && exit.value.output).toBe("A\nB");
++    expect(h.runs).toHaveLength(0);
++  });
++});
++
++describe("failures", () => {
++  const failing = (result: Partial<MacProcessResult>) =>
++    harness({ run: () => ({ ...ok(), exitCode: 1, ...result }) });
++
++  test("automation permission denied", async () => {
++    const h = failing({
++      stderr: "execution error: Not authorized to send Apple events to Music. (-1743)",
++    });
++    const message = failureMessage(
++      await h.call("mac_media_control", { app: "Music", command: "play" }),
++    );
++    expect(message).toContain("System Settings → Privacy & Security → Automation");
++  });
++
++  test("app not running", async () => {
++    const h = failing({ stderr: "Error: APP_NOT_RUNNING: Spotify (-2700)" });
++    const message = failureMessage(
++      await h.call("mac_media_control", { app: "Spotify", command: "play" }),
++    );
++    expect(message).toBe("Spotify is not running. Open it first, then try again.");
++  });
++
++  test("shortcut not found", async () => {
++    const h = harness({
++      config: { shortcuts: ["Gone"] },
++      run: () => ({
++        ...ok(),
++        exitCode: 1,
++        stderr: "Error: The operation couldn’t be completed. Couldn’t find shortcut",
++      }),
++    });
++    const message = failureMessage(await h.call("mac_shortcut_run", { name: "Gone" }));
++    expect(message).toContain("Shortcut was not found");
++  });
++
++  test("timeout", async () => {
++    const h = failing({ exitCode: null, timedOut: true });
++    const message = failureMessage(await h.call("mac_frontmost_app", {}));
++    expect(message).toContain("30 seconds");
++  });
++
++  test("the runner is given a timeout and an output cap", async () => {
++    const h = harness({});
++    await h.call("mac_frontmost_app", {});
++    expect(h.runs[0]!.timeoutMs).toBe(30_000);
++    expect(h.runs[0]!.maxOutputBytes).toBeGreaterThan(0);
++  });
++
++  test("a cut output says so", async () => {
++    const h = harness({ run: () => ({ ...ok("lots"), truncated: true }) });
++    const exit = await h.call("mac_clipboard_get", {});
++    expect(Exit.isSuccess(exit) && exit.value.output).toContain("Output was cut");
++  });
++});
+diff --git a/apps/server/src/macActions/MacActionExecutor.ts b/apps/server/src/macActions/MacActionExecutor.ts
+new file mode 100644
+index 0000000..b1bae7e
+--- /dev/null
++++ b/apps/server/src/macActions/MacActionExecutor.ts
+@@ -0,0 +1,212 @@
++/**
++ * Runs one Mac action for a thread: check it is enabled, validate it, ask the user, check again,
++ * run it. Nothing runs unless the user approved this exact call. Settings are read on every
++ * call, and again after the user answers, because they can change while a card waits.
++ */
++import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import {
++  MAC_ACTION_BUILTIN_IDS,
++  type MacActionBuiltinId,
++  type MacActionsSettings,
++  OrchestratorMcpFailure,
++  type ThreadId,
++} from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++
++import * as MacActionApproval from "../orchestration-v2/MacActionApproval.ts";
++import * as ServerSettings from "../serverSettings.ts";
++import {
++  disabledMessage,
++  isMacToolEnabled,
++  MAC_APPLESCRIPT_TOOL,
++  MAC_SHORTCUT_RUN_TOOL,
++  MAC_SHORTCUTS_LIST_TOOL,
++  MacActionInvalid,
++  type MacActionPlan,
++  macBuiltinToolName,
++  mapProcessFailure,
++  OSASCRIPT,
++  planAppleScript,
++  planBuiltin,
++  planShortcutList,
++  planShortcutRun,
++  SHORTCUTS,
++  TIMEOUT_MESSAGE,
++} from "./MacActions.ts";
++import {
++  MAC_ACTION_MAX_OUTPUT_BYTES,
++  MAC_ACTION_TIMEOUT_MS,
++  MacActionRunner,
++  type MacProcessResult,
++} from "./MacActionRunner.ts";
++
++const failure = (code: OrchestratorMcpFailure["code"], message: string) =>
++  new OrchestratorMcpFailure({ code, message });
++
++const denial = (
++  reason: Extract<MacActionApproval.MacActionApprovalOutcome, { status: "denied" }>["reason"],
++) =>
++  failure(
++    "capability_denied",
++    reason === "declined"
++      ? "The user denied this Mac action. Nothing was run."
++      : reason === "interrupted"
++        ? "The approval was interrupted before the user answered. Nothing was run."
++        : reason === "timed-out"
++          ? "The user did not answer in time. Nothing was run."
++          : "There is no active turn to ask the user on. Nothing was run.",
++  );
++
++type Params = Readonly<Record<string, unknown>>;
++
++const planFor = (tool: string, config: MacActionsSettings, params: Params): MacActionPlan => {
++  if (tool === MAC_APPLESCRIPT_TOOL) return planAppleScript(params);
++  if (tool === MAC_SHORTCUT_RUN_TOOL) return planShortcutRun(config, params);
++  if (tool === MAC_SHORTCUTS_LIST_TOOL) return planShortcutList(config);
++  const id = MAC_ACTION_BUILTIN_IDS.find(
++    (candidate: MacActionBuiltinId) => macBuiltinToolName(candidate) === tool,
++  );
++  if (id === undefined) throw new MacActionInvalid(`Unknown Mac action ${tool}.`);
++  return planBuiltin(id, params);
++};
++
++const plan = (tool: string, config: MacActionsSettings, params: Params) =>
++  Effect.try({
++    try: () => planFor(tool, config, params),
++    catch: (error) =>
++      error instanceof MacActionInvalid
++        ? failure("invalid_request", error.message)
++        : failure("orchestration_error", "The action could not be prepared."),
++  });
++
++const textOf = (result: MacProcessResult) => {
++  const output = result.stdout.trim();
++  const note = result.truncated ? "\n[Output was cut at 64 KiB.]" : "";
++  return output === "" ? "Done." : `${output}${note}`;
++};
++
++const runProcess = Effect.fn("MacActionExecutor.runProcess")(function* (
++  command: string,
++  args: ReadonlyArray<string>,
++) {
++  const runner = yield* MacActionRunner;
++  return yield* runner
++    .run({
++      command,
++      args,
++      timeoutMs: MAC_ACTION_TIMEOUT_MS,
++      maxOutputBytes: MAC_ACTION_MAX_OUTPUT_BYTES,
++    })
++    .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
++});
++
++const finish = (tool: "osascript" | "shortcuts", result: MacProcessResult, output: string) =>
++  result.timedOut
++    ? Effect.fail(failure("orchestration_error", TIMEOUT_MESSAGE))
++    : result.exitCode !== 0
++      ? Effect.fail(
++          failure("orchestration_error", mapProcessFailure(tool, result.stderr, result.exitCode)),
++        )
++      : Effect.succeed(output);
++
++/**
++ * `shortcuts run` hands its input and output over as files. They live in a private temporary
++ * folder that goes away afterwards.
++ */
++const runShortcut = Effect.fn("MacActionExecutor.runShortcut")(function* (
++  name: string,
++  input: string | undefined,
++) {
++  const folder = yield* Effect.tryPromise({
++    try: () => mkdtemp(join(tmpdir(), "notchbee-shortcut-")),
++    catch: () => failure("orchestration_error", "Could not prepare the Shortcut."),
++  });
++  return yield* Effect.gen(function* () {
++    const inputPath = join(folder, "input.txt");
++    const outputPath = join(folder, "output");
++    if (input !== undefined) {
++      yield* Effect.tryPromise({
++        try: () => writeFile(inputPath, input, { mode: 0o600 }),
++        catch: () => failure("orchestration_error", "Could not prepare the Shortcut's input."),
++      });
++    }
++    const result = yield* runProcess(SHORTCUTS, [
++      "run",
++      "--output-path",
++      outputPath,
++      ...(input === undefined ? [] : ["--input-path", inputPath]),
++      "--",
++      name,
++    ]);
++    const written = yield* Effect.promise(() =>
++      readFile(outputPath).then(
++        (bytes) => bytes.subarray(0, MAC_ACTION_MAX_OUTPUT_BYTES),
++        () => undefined,
++      ),
++    );
++    const output =
++      written === undefined
++        ? textOf(result)
++        : written.includes(0)
++          ? `The Shortcut produced non-text output (${written.length} bytes).`
++          : written.toString("utf8").trim() || textOf(result);
++    return yield* finish("shortcuts", result, output);
++  }).pipe(Effect.ensuring(Effect.promise(() => rm(folder, { recursive: true, force: true }))));
++});
++
++const execute = (action: MacActionPlan) => {
++  switch (action.kind) {
++    case "osascript":
++      return runProcess(OSASCRIPT, action.args).pipe(
++        Effect.flatMap((result) => finish("osascript", result, textOf(result))),
++      );
++    case "shortcut-run":
++      return runShortcut(action.name, action.input);
++    case "shortcut-list":
++      return Effect.succeed(action.names.join("\n"));
++  }
++};
++
++/** What every Mac action tool returns: the text the action produced. */
++export const runMacAction = Effect.fn("MacActionExecutor.runMacAction")(function* (input: {
++  readonly tool: string;
++  readonly params: Params;
++  readonly threadId: ThreadId;
++  /** What the agent said it is for, passed on to the card. */
++  readonly reason?: string;
++}) {
++  const settings = yield* ServerSettings.ServerSettingsService;
++  const approvals = yield* MacActionApproval.MacActionApprovalService;
++  const readConfig = settings.getSettings.pipe(
++    Effect.map((all) => all.macActions),
++    Effect.mapError(() =>
++      failure("orchestration_error", "The Mac actions settings could not be read."),
++    ),
++  );
++
++  const config = yield* readConfig;
++  if (!isMacToolEnabled(config, input.tool)) {
++    return yield* failure("capability_denied", disabledMessage(input.tool));
++  }
++  const action = yield* plan(input.tool, config, input.params);
++
++  const outcome = yield* approvals.request({
++    threadId: input.threadId,
++    summary: action.summary,
++    detail:
++      input.reason === undefined
++        ? action.detail
++        : `${action.detail}\n\nReason the agent gave: ${input.reason}`,
++  });
++  if (outcome.status !== "approved") return yield* denial(outcome.reason);
++
++  // The user may have turned the action off, or removed the Shortcut, while the card waited.
++  const current = yield* readConfig;
++  if (!isMacToolEnabled(current, input.tool)) {
++    return yield* failure("capability_denied", disabledMessage(input.tool));
++  }
++  const approved = yield* plan(input.tool, current, input.params);
++  return { output: yield* execute(approved) };
++});
+diff --git a/apps/server/src/macActions/MacActionRunner.ts b/apps/server/src/macActions/MacActionRunner.ts
+new file mode 100644
+index 0000000..4fb1712
+--- /dev/null
++++ b/apps/server/src/macActions/MacActionRunner.ts
+@@ -0,0 +1,121 @@
++/**
++ * Runs the macOS tools behind Mac actions: `osascript` and `shortcuts`. Arguments are an array
++ * handed to the executable, never a shell command line, so nothing an agent supplies is
++ * interpreted by a shell.
++ */
++import { spawn } from "node:child_process";
++import * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++
++export const MAC_ACTION_TIMEOUT_MS = 30_000;
++export const MAC_ACTION_MAX_OUTPUT_BYTES = 64 * 1024;
++
++export interface MacProcessInput {
++  readonly command: string;
++  readonly args: ReadonlyArray<string>;
++  readonly timeoutMs: number;
++  readonly maxOutputBytes: number;
++}
++
++export interface MacProcessResult {
++  readonly stdout: string;
++  readonly stderr: string;
++  /** Null when the process was killed. */
++  readonly exitCode: number | null;
++  readonly timedOut: boolean;
++  /** Output beyond `maxOutputBytes` was dropped. */
++  readonly truncated: boolean;
++}
++
++export interface MacProcessSpawnFailure {
++  readonly _tag: "MacProcessSpawnFailure";
++  readonly message: string;
++}
++
++export class MacActionRunner extends Context.Service<
++  MacActionRunner,
++  {
++    readonly run: (
++      input: MacProcessInput,
++    ) => Effect.Effect<MacProcessResult, MacProcessSpawnFailure>;
++  }
++>()("t3/macActions/MacActionRunner") {}
++
++const collect = (limit: number) => {
++  const chunks: Array<Buffer> = [];
++  let size = 0;
++  let truncated = false;
++  return {
++    push: (chunk: Buffer) => {
++      const room = limit - size;
++      if (room <= 0) {
++        truncated = true;
++        return;
++      }
++      const kept = chunk.length > room ? chunk.subarray(0, room) : chunk;
++      if (kept.length < chunk.length) truncated = true;
++      chunks.push(kept);
++      size += kept.length;
++    },
++    text: () => Buffer.concat(chunks).toString("utf8"),
++    truncated: () => truncated,
++  };
++};
++
++export const layer = Layer.succeed(
++  MacActionRunner,
++  MacActionRunner.of({
++    run: (input) =>
++      Effect.callback<MacProcessResult, MacProcessSpawnFailure>((resume) => {
++        const out = collect(input.maxOutputBytes);
++        const err = collect(input.maxOutputBytes);
++        let timedOut = false;
++        let settled = false;
++        // No shell: the executable receives `args` as-is.
++        const child = spawn(input.command, [...input.args], {
++          stdio: ["ignore", "pipe", "pipe"],
++          shell: false,
++        });
++        const timer = setTimeout(() => {
++          timedOut = true;
++          child.kill("SIGKILL");
++        }, input.timeoutMs);
++        const finish = (result: Effect.Effect<MacProcessResult, MacProcessSpawnFailure>) => {
++          if (settled) return;
++          settled = true;
++          clearTimeout(timer);
++          resume(result);
++        };
++        child.stdout.on("data", out.push);
++        child.stderr.on("data", err.push);
++        child.on("error", (error) =>
++          finish(
++            Effect.fail({
++              _tag: "MacProcessSpawnFailure",
++              message: `Could not start ${input.command}: ${error.message}`,
++            }),
++          ),
++        );
++        child.on("close", (code) =>
++          finish(
++            Effect.succeed({
++              stdout: out.text(),
++              stderr: err.text(),
++              exitCode: code,
++              timedOut,
++              truncated: out.truncated() || err.truncated(),
++            }),
++          ),
++        );
++        // Interrupting the call (a denied turn, a stopped thread) must not leave the script running.
++        return Effect.sync(() => {
++          if (!settled) {
++            settled = true;
++            clearTimeout(timer);
++            child.kill("SIGKILL");
++          }
++        });
++      }),
++  }),
++);
+diff --git a/apps/server/src/macActions/MacActions.test.ts b/apps/server/src/macActions/MacActions.test.ts
+new file mode 100644
+index 0000000..40f03ce
+--- /dev/null
++++ b/apps/server/src/macActions/MacActions.test.ts
+@@ -0,0 +1,245 @@
++import { describe, expect, test } from "bun:test";
++import { DEFAULT_MAC_ACTIONS_SETTINGS, type MacActionsSettings } from "@t3tools/contracts";
++
++import {
++  AUTOMATION_DENIED_MESSAGE,
++  isMacToolEnabled,
++  MacActionInvalid,
++  mapProcessFailure,
++  planAppleScript,
++  planBuiltin,
++  planShortcutRun,
++} from "./MacActions.ts";
++
++const config = (patch: Partial<MacActionsSettings> = {}): MacActionsSettings => ({
++  ...DEFAULT_MAC_ACTIONS_SETTINGS,
++  ...patch,
++});
++
++const argvAfterSeparator = (args: ReadonlyArray<string>) => args.slice(args.indexOf("--") + 1);
++const scriptText = (args: ReadonlyArray<string>) =>
++  args
++    .slice(0, args.indexOf("--"))
++    .filter((_, index, all) => all[index - 1] === "-e")
++    .join("\n");
++
++const INJECTIONS = [
++  'x"; do shell script "touch /tmp/pwned"; "',
++  '" & (do shell script "id") & "',
++  "-l evil",
++  "-e display dialog 1",
++  "--",
++  "'; rm -rf ~; '",
++  "line one\nline two",
++  "$(touch /tmp/pwned)",
++];
++
++describe("gating", () => {
++  test("defaults advertise every builtin and neither shortcuts nor raw AppleScript", () => {
++    const defaults = config();
++    expect(isMacToolEnabled(defaults, "mac_open_app")).toBe(true);
++    expect(isMacToolEnabled(defaults, "mac_notify")).toBe(true);
++    expect(isMacToolEnabled(defaults, "mac_shortcuts_list")).toBe(false);
++    expect(isMacToolEnabled(defaults, "mac_shortcut_run")).toBe(false);
++    expect(isMacToolEnabled(defaults, "mac_run_applescript")).toBe(false);
++  });
++
++  test("the master switch turns everything off", () => {
++    const off = config({ enabled: false, shortcuts: ["A"], rawAppleScript: true });
++    for (const tool of [
++      "mac_open_app",
++      "mac_shortcuts_list",
++      "mac_shortcut_run",
++      "mac_run_applescript",
++    ]) {
++      expect(isMacToolEnabled(off, tool)).toBe(false);
++    }
++  });
++
++  test("a builtin switched off is off; a missing key is on", () => {
++    const partial = config({ builtins: { open_url: false } });
++    expect(isMacToolEnabled(partial, "mac_open_url")).toBe(false);
++    expect(isMacToolEnabled(partial, "mac_open_app")).toBe(true);
++  });
++
++  test("shortcut tools need at least one enabled Shortcut; raw AppleScript needs its switch", () => {
++    const on = config({ shortcuts: ["Morning"], rawAppleScript: true });
++    expect(isMacToolEnabled(on, "mac_shortcuts_list")).toBe(true);
++    expect(isMacToolEnabled(on, "mac_shortcut_run")).toBe(true);
++    expect(isMacToolEnabled(on, "mac_run_applescript")).toBe(true);
++  });
++
++  test("unknown tools are never enabled", () => {
++    expect(isMacToolEnabled(config(), "mac_format_disk")).toBe(false);
++  });
++});
++
++describe("argv", () => {
++  test("parameters go after `--` and never into the script text", () => {
++    for (const value of INJECTIONS) {
++      const plans = [
++        planBuiltin("open_app", { name: value }),
++        planBuiltin("clipboard_set", { text: value }),
++        planBuiltin("notify", { title: value, body: value }),
++      ];
++      for (const plan of plans) {
++        if (plan.kind !== "osascript") throw new Error("expected osascript");
++        const script = scriptText(plan.args);
++        expect(script).not.toContain(value);
++        expect(script).not.toContain("pwned");
++        expect(argvAfterSeparator(plan.args)).toContain(value);
++      }
++    }
++  });
++
++  test("a value that looks like a flag cannot become one", () => {
++    const plan = planBuiltin("open_app", { name: "-l evil" });
++    if (plan.kind !== "osascript") throw new Error("expected osascript");
++    const separator = plan.args.indexOf("--");
++    expect(separator).toBeGreaterThan(0);
++    expect(plan.args.slice(0, separator).includes("-l evil")).toBe(false);
++    expect(plan.args[separator + 1]).toBe("-l evil");
++  });
++
++  test("the script is the same whatever the parameters are", () => {
++    const first = planBuiltin("notify", { title: "a", body: "b" });
++    const second = planBuiltin("notify", { title: INJECTIONS[0], body: INJECTIONS[1] });
++    if (first.kind !== "osascript" || second.kind !== "osascript")
++      throw new Error("expected osascript");
++    expect(scriptText(first.args)).toBe(scriptText(second.args));
++  });
++
++  test("media control sends app and command as argv and refuses others", () => {
++    const plan = planBuiltin("media_control", { app: "Music", command: "playpause" });
++    if (plan.kind !== "osascript") throw new Error("expected osascript");
++    expect(plan.args.slice(0, 2)).toEqual(["-l", "JavaScript"]);
++    expect(argvAfterSeparator(plan.args)).toEqual(["Music", "playpause"]);
++    expect(() => planBuiltin("media_control", { app: "Safari", command: "play" })).toThrow(
++      MacActionInvalid,
++    );
++    expect(() => planBuiltin("media_control", { app: "Music", command: "play; quit" })).toThrow(
++      MacActionInvalid,
++    );
++  });
++
++  test("open_url takes only http, https and mailto", () => {
++    expect(() => planBuiltin("open_url", { url: "https://example.com/a?b=c" })).not.toThrow();
++    expect(() => planBuiltin("open_url", { url: "mailto:someone@example.com" })).not.toThrow();
++    for (const url of [
++      "file:///etc/passwd",
++      "javascript:alert(1)",
++      "ftp://example.com",
++      "x-apple.systempreferences:com.apple.preference.security",
++      "not a url",
++    ]) {
++      expect(() => planBuiltin("open_url", { url })).toThrow(MacActionInvalid);
++    }
++  });
++
++  test("reveal_in_finder wants an absolute path and expands ~", () => {
++    expect(() => planBuiltin("reveal_in_finder", { path: "relative/file" })).toThrow(
++      MacActionInvalid,
++    );
++    const plan = planBuiltin("reveal_in_finder", { path: "~/Desktop" });
++    if (plan.kind !== "osascript") throw new Error("expected osascript");
++    expect(argvAfterSeparator(plan.args)[0]!.startsWith("/")).toBe(true);
++  });
++
++  test("parameters must be non-empty strings without NUL", () => {
++    expect(() => planBuiltin("open_app", { name: "" })).toThrow(MacActionInvalid);
++    expect(() => planBuiltin("open_app", { name: 3 })).toThrow(MacActionInvalid);
++    expect(() => planBuiltin("open_app", { name: "a\0b" })).toThrow(MacActionInvalid);
++  });
++
++  test("raw AppleScript is the script itself and the card shows all of it", () => {
++    const source = 'tell application "Finder" to empty trash';
++    const plan = planAppleScript({ script: source });
++    if (plan.kind !== "osascript") throw new Error("expected osascript");
++    expect(plan.args).toEqual(["-e", source]);
++    expect(plan.detail).toContain(source);
++  });
++});
++
++describe("shortcuts", () => {
++  test("only names the user enabled are planned", () => {
++    const allowed = config({ shortcuts: ["Morning", "Log water"] });
++    expect(planShortcutRun(allowed, { name: "Morning" }).kind).toBe("shortcut-run");
++    for (const name of ["morning", "Morning ", "Delete everything", "Morning; id", "-h"]) {
++      expect(() => planShortcutRun(allowed, { name })).toThrow(MacActionInvalid);
++    }
++    expect(() => planShortcutRun(config(), { name: "Morning" })).toThrow(MacActionInvalid);
++  });
++});
++
++describe("error mapping", () => {
++  test("automation permission", () => {
++    expect(
++      mapProcessFailure(
++        "osascript",
++        "execution error: Not authorized to send Apple events to Music. (-1743)",
++        1,
++      ),
++    ).toBe(AUTOMATION_DENIED_MESSAGE);
++    expect(AUTOMATION_DENIED_MESSAGE).toContain(
++      "System Settings → Privacy & Security → Automation",
++    );
++    expect(mapProcessFailure("osascript", "(-1743)", 1)).toBe(AUTOMATION_DENIED_MESSAGE);
++  });
++
++  test("app not running", () => {
++    expect(mapProcessFailure("osascript", "Error: APP_NOT_RUNNING: Spotify (-2700)", 1)).toBe(
++      "Spotify is not running. Open it first, then try again.",
++    );
++    expect(
++      mapProcessFailure("osascript", "Music got an error: Application isn’t running. (-600)", 1),
++    ).toContain("not running");
++  });
++
++  test("app not found, shortcut not found, clipboard, cancel", () => {
++    expect(mapProcessFailure("osascript", 'Can’t get application "Nope". (-1728)', 1)).toContain(
++      "was not found",
++    );
++    expect(
++      mapProcessFailure(
++        "shortcuts",
++        "Error: The operation couldn’t be completed. Couldn’t find shortcut",
++        1,
++      ),
++    ).toContain("Shortcut was not found");
++    expect(
++      mapProcessFailure("osascript", "Can’t make some data into the expected type. (-1700)", 1),
++    ).toBe("The clipboard does not hold text.");
++    expect(mapProcessFailure("osascript", "User canceled. (-128)", 1)).toBe(
++      "The action was cancelled.",
++    );
++  });
++
++  test("an app that is not installed is reported, not asked about", () => {
++    expect(mapProcessFailure("osascript", "Error: APP_NOT_FOUND: Nope (-2700)", 1)).toBe(
++      "Nope was not found on this Mac. Check the name and try again.",
++    );
++    const plan = planBuiltin("open_app", { name: "Nope" });
++    if (plan.kind !== "osascript") throw new Error("expected osascript");
++    // The lookup comes before any Apple event, so macOS never shows "Where is Nope?".
++    expect(plan.args.slice(0, 2)).toEqual(["-l", "JavaScript"]);
++    expect(scriptText(plan.args)).toContain("fullPathForApplication");
++  });
++
++  test("a path that does not exist", () => {
++    expect(
++      mapProcessFailure(
++        "osascript",
++        'Can’t make POSIX file "/x" of application "Finder" into type alias. (-1700)',
++        1,
++      ),
++    ).toBe("That file or folder was not found.");
++  });
++
++  test("anything else is reported, bounded", () => {
++    expect(mapProcessFailure("osascript", "syntax error: boom (-2741)", 1)).toBe(
++      "The action failed: syntax error: boom (-2741)",
++    );
++    expect(mapProcessFailure("osascript", "", 3)).toBe("The action failed: exit code 3");
++    expect(mapProcessFailure("osascript", "x".repeat(5_000), 1).length).toBeLessThan(500);
++  });
++});
+diff --git a/apps/server/src/macActions/MacActions.ts b/apps/server/src/macActions/MacActions.ts
+new file mode 100644
+index 0000000..f1a7079
+--- /dev/null
++++ b/apps/server/src/macActions/MacActions.ts
+@@ -0,0 +1,411 @@
++/**
++ * What each Mac action runs. Every built-in is a fixed script: what an agent supplies reaches
++ * `osascript` as an argv element (`on run argv` / `function run(argv)`), never as script text.
++ * `osascript` takes options until `--`, so arguments always follow one: without it a value such
++ * as `-l evil` would be read as a flag.
++ */
++import { homedir } from "node:os";
++import {
++  MAC_ACTION_BUILTIN_IDS,
++  type MacActionBuiltinId,
++  type MacActionsSettings,
++} from "@t3tools/contracts";
++
++export const OSASCRIPT = "/usr/bin/osascript";
++export const SHORTCUTS = "/usr/bin/shortcuts";
++
++export const MAC_MEDIA_APPS = ["Music", "Spotify"] as const;
++export const MAC_MEDIA_COMMANDS = ["play", "pause", "playpause", "next", "previous"] as const;
++export const MAC_URL_SCHEMES = ["http:", "https:", "mailto:"] as const;
++
++/** Tool names. Builtins are `mac_<id>`. */
++export const MAC_SHORTCUTS_LIST_TOOL = "mac_shortcuts_list";
++export const MAC_SHORTCUT_RUN_TOOL = "mac_shortcut_run";
++export const MAC_APPLESCRIPT_TOOL = "mac_run_applescript";
++export const macBuiltinToolName = (id: MacActionBuiltinId) => `mac_${id}` as const;
++
++export type MacToolName =
++  | ReturnType<typeof macBuiltinToolName>
++  | typeof MAC_SHORTCUTS_LIST_TOOL
++  | typeof MAC_SHORTCUT_RUN_TOOL
++  | typeof MAC_APPLESCRIPT_TOOL;
++
++// ---------------------------------------------------------------- gating
++
++export const isBuiltinEnabled = (config: MacActionsSettings, id: MacActionBuiltinId) =>
++  config.enabled && config.builtins[id] !== false;
++
++/** Whether a tool is advertised and runs under `config`. */
++export const isMacToolEnabled = (config: MacActionsSettings, tool: string): boolean => {
++  if (!config.enabled) return false;
++  if (tool === MAC_SHORTCUTS_LIST_TOOL || tool === MAC_SHORTCUT_RUN_TOOL) {
++    return config.shortcuts.length > 0;
++  }
++  if (tool === MAC_APPLESCRIPT_TOOL) return config.rawAppleScript === true;
++  const id = MAC_ACTION_BUILTIN_IDS.find((candidate) => macBuiltinToolName(candidate) === tool);
++  return id !== undefined && isBuiltinEnabled(config, id);
++};
++
++export const disabledMessage = (tool: string): string =>
++  tool === MAC_APPLESCRIPT_TOOL
++    ? "Running raw AppleScript is turned off. The user can turn it on in the Mac actions settings."
++    : tool === MAC_SHORTCUT_RUN_TOOL || tool === MAC_SHORTCUTS_LIST_TOOL
++      ? "No Shortcuts are enabled for agents. The user can allow specific Shortcuts in the Mac actions settings."
++      : "This Mac action is turned off in the Mac actions settings.";
++
++// ---------------------------------------------------------------- plans
++
++/** A validated action, ready to ask about and run. */
++export type MacActionPlan =
++  | {
++      readonly kind: "osascript";
++      /** What the card shows as the action. */
++      readonly summary: string;
++      /** Parameters, or the whole script, for the user to judge. */
++      readonly detail: string;
++      readonly args: ReadonlyArray<string>;
++    }
++  | {
++      readonly kind: "shortcut-run";
++      readonly summary: string;
++      readonly detail: string;
++      readonly name: string;
++      readonly input: string | undefined;
++    }
++  | {
++      readonly kind: "shortcut-list";
++      readonly summary: string;
++      readonly detail: string;
++      readonly names: ReadonlyArray<string>;
++    };
++
++export class MacActionInvalid extends Error {
++  readonly _tag = "MacActionInvalid";
++}
++
++const invalid = (message: string): never => {
++  throw new MacActionInvalid(message);
++};
++
++const MAX_PARAM_CHARS = 10_000;
++const text = (value: unknown, field: string, options?: { readonly allowEmpty?: boolean }) => {
++  if (typeof value !== "string") return invalid(`${field} must be a string.`);
++  if (value.length > MAX_PARAM_CHARS) return invalid(`${field} is too long.`);
++  if (value.includes("\0")) return invalid(`${field} must not contain NUL characters.`);
++  if (!options?.allowEmpty && value.trim() === "") return invalid(`${field} must not be empty.`);
++  return value;
++};
++
++const clip = (value: string, max: number) =>
++  value.length <= max ? value : `${value.slice(0, max - 1)}…`;
++const oneLine = (value: string, max = 120) => clip(value.replace(/\s+/g, " ").trim(), max);
++
++const osascript = (
++  script: ReadonlyArray<string>,
++  args: ReadonlyArray<string>,
++  language: "AppleScript" | "JavaScript" = "AppleScript",
++): ReadonlyArray<string> => [
++  ...(language === "JavaScript" ? ["-l", "JavaScript"] : []),
++  ...script.flatMap((line) => ["-e", line]),
++  "--",
++  ...args,
++];
++
++/** `~` and `~/x` mean the home folder; anything else must already be absolute. */
++export const expandPath = (value: string): string => {
++  if (value === "~") return homedir();
++  if (value.startsWith("~/")) return `${homedir()}${value.slice(1)}`;
++  return value;
++};
++
++export const SCRIPTS = {
++  openUrl: [
++    "on run argv",
++    "set theUrl to item 1 of argv",
++    "open location theUrl",
++    'return "Opened " & theUrl',
++    "end run",
++  ],
++  revealInFinder: [
++    "on run argv",
++    "set thePath to item 1 of argv",
++    'tell application "Finder"',
++    "reveal (POSIX file thePath as alias)",
++    "activate",
++    "end tell",
++    'return "Revealed " & thePath',
++    "end run",
++  ],
++  clipboardGet: ["return (the clipboard as text)"],
++  clipboardSet: [
++    "on run argv",
++    "set the clipboard to (item 1 of argv)",
++    'return "Clipboard set (" & (count of (item 1 of argv)) & " characters)"',
++    "end run",
++  ],
++  frontmostApp: [
++    'tell application "System Events"',
++    "set frontProcess to first application process whose frontmost is true",
++    "set appName to name of frontProcess",
++    'set windowTitle to ""',
++    "try",
++    "set windowTitle to name of front window of frontProcess",
++    "end try",
++    "end tell",
++    'return "App: " & appName & linefeed & "Window: " & windowTitle',
++  ],
++  finderSelection: [
++    'tell application "Finder"',
++    "set selectedItems to (selection as alias list)",
++    "end tell",
++    'set output to ""',
++    "repeat with selectedItem in selectedItems",
++    "set output to output & POSIX path of selectedItem & linefeed",
++    "end repeat",
++    "return output",
++  ],
++  notify: [
++    "on run argv",
++    "display notification (item 2 of argv) with title (item 1 of argv)",
++    'return "Notification shown"',
++    "end run",
++  ],
++} as const;
++
++/**
++ * Opening an app that is not installed makes AppleScript ask where it is and wait for an answer,
++ * so the app is looked up first. JavaScript for Automation does that lookup through NSWorkspace.
++ */
++export const OPEN_APP_JXA = [
++  'ObjC.import("AppKit");',
++  "function run(argv) {",
++  "  const name = argv[0];",
++  "  const path = ObjC.unwrap($.NSWorkspace.sharedWorkspace.fullPathForApplication(name));",
++  '  if (!path) throw new Error("APP_NOT_FOUND: " + name);',
++  "  Application(name).activate();",
++  '  return "Opened " + name;',
++  "}",
++] as const;
++
++/**
++ * JavaScript for Automation, because the app name is a parameter: AppleScript would need the
++ * app's terminology at compile time, and an app that is not installed makes macOS ask where it
++ * is. The running check reads NSWorkspace, so it neither needs Automation permission nor
++ * launches the app (sending an Apple event to a closed app would).
++ */
++export const MEDIA_CONTROL_JXA = [
++  'ObjC.import("AppKit");',
++  "function run(argv) {",
++  "  const name = argv[0];",
++  "  const command = argv[1];",
++  "  const running = $.NSWorkspace.sharedWorkspace.runningApplications;",
++  "  let isRunning = false;",
++  "  for (let i = 0; i < running.count; i++) {",
++  "    if (ObjC.unwrap(running.objectAtIndex(i).localizedName) === name) { isRunning = true; break; }",
++  "  }",
++  '  if (!isRunning) throw new Error("APP_NOT_RUNNING: " + name);',
++  "  const app = Application(name);",
++  '  if (command === "play") app.play();',
++  '  else if (command === "pause") app.pause();',
++  '  else if (command === "playpause") app.playpause();',
++  '  else if (command === "next") app.nextTrack();',
++  '  else if (command === "previous") app.previousTrack();',
++  '  else throw new Error("Unknown command " + command);',
++  '  return name + ": " + command;',
++  "}",
++] as const;
++
++const oneOf = <const T extends ReadonlyArray<string>>(
++  value: unknown,
++  allowed: T,
++  field: string,
++): T[number] =>
++  typeof value === "string" && (allowed as ReadonlyArray<string>).includes(value)
++    ? (value as T[number])
++    : invalid(`${field} must be one of: ${allowed.join(", ")}.`);
++
++type Params = Readonly<Record<string, unknown>>;
++
++/** Validates `params` and builds the plan for a built-in action. Throws `MacActionInvalid`. */
++export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPlan => {
++  switch (id) {
++    case "open_app": {
++      const name = text(params.name, "name");
++      return {
++        kind: "osascript",
++        summary: `Open app: ${oneLine(name)}`,
++        detail: `Open and bring forward the app "${name}".`,
++        args: osascript(OPEN_APP_JXA, [name], "JavaScript"),
++      };
++    }
++    case "open_url": {
++      const raw = text(params.url, "url").trim();
++      let parsed: URL;
++      try {
++        parsed = new URL(raw);
++      } catch {
++        return invalid("url is not a valid URL.");
++      }
++      if (!(MAC_URL_SCHEMES as ReadonlyArray<string>).includes(parsed.protocol)) {
++        return invalid("Only http, https and mailto links can be opened.");
++      }
++      return {
++        kind: "osascript",
++        summary: `Open link: ${oneLine(raw)}`,
++        detail: `Open ${raw} in the default app for it.`,
++        args: osascript(SCRIPTS.openUrl, [parsed.href]),
++      };
++    }
++    case "reveal_in_finder": {
++      const path = expandPath(text(params.path, "path"));
++      if (!path.startsWith("/")) return invalid("path must be absolute, or start with ~/.");
++      return {
++        kind: "osascript",
++        summary: `Reveal in Finder: ${oneLine(path)}`,
++        detail: `Show ${path} in a Finder window.`,
++        args: osascript(SCRIPTS.revealInFinder, [path]),
++      };
++    }
++    case "clipboard_get":
++      return {
++        kind: "osascript",
++        summary: "Read the clipboard",
++        detail: "Read the text currently on the clipboard and give it to the agent.",
++        args: osascript(SCRIPTS.clipboardGet, []),
++      };
++    case "clipboard_set": {
++      const value = text(params.text, "text", { allowEmpty: true });
++      return {
++        kind: "osascript",
++        summary: `Set the clipboard: ${oneLine(value, 80)}`,
++        detail: `Replace the clipboard with this text:\n${value}`,
++        args: osascript(SCRIPTS.clipboardSet, [value]),
++      };
++    }
++    case "frontmost_app":
++      return {
++        kind: "osascript",
++        summary: "Read the frontmost app",
++        detail: "Read the name of the frontmost app and the title of its front window.",
++        args: osascript(SCRIPTS.frontmostApp, []),
++      };
++    case "finder_selection":
++      return {
++        kind: "osascript",
++        summary: "Read the Finder selection",
++        detail: "Read the paths of the files and folders selected in Finder.",
++        args: osascript(SCRIPTS.finderSelection, []),
++      };
++    case "media_control": {
++      const app = oneOf(params.app, MAC_MEDIA_APPS, "app");
++      const command = oneOf(params.command, MAC_MEDIA_COMMANDS, "command");
++      return {
++        kind: "osascript",
++        summary: `${app}: ${command}`,
++        detail: `Send "${command}" to ${app}.`,
++        args: osascript(MEDIA_CONTROL_JXA, [app, command], "JavaScript"),
++      };
++    }
++    case "notify": {
++      const title = text(params.title, "title");
++      const body = text(params.body, "body", { allowEmpty: true });
++      return {
++        kind: "osascript",
++        summary: `Show a notification: ${oneLine(title, 80)}`,
++        detail: `Show a notification.\nTitle: ${title}\nBody: ${body}`,
++        args: osascript(SCRIPTS.notify, [title, body]),
++      };
++    }
++  }
++};
++
++export const planAppleScript = (params: Params): MacActionPlan => {
++  const script = text(params.script, "script");
++  return {
++    kind: "osascript",
++    summary: `Run AppleScript: ${oneLine(script, 80)}`,
++    // The user approves exactly this text, so the whole script is the detail.
++    detail: `Run this AppleScript:\n${script}`,
++    args: ["-e", script],
++  };
++};
++
++export const planShortcutRun = (config: MacActionsSettings, params: Params): MacActionPlan => {
++  const name = text(params.name, "name");
++  // Exact match: a lookalike name is a different shortcut.
++  if (!config.shortcuts.includes(name)) {
++    return invalid(
++      `"${clip(name, 80)}" is not one of the Shortcuts the user enabled. Call mac_shortcuts_list to see which can be run.`,
++    );
++  }
++  const input =
++    params.input === undefined ? undefined : text(params.input, "input", { allowEmpty: true });
++  return {
++    kind: "shortcut-run",
++    summary: `Run Shortcut: ${oneLine(name)}`,
++    detail:
++      input === undefined
++        ? `Run the Shortcut "${name}" with no input.`
++        : `Run the Shortcut "${name}" with this input:\n${input}`,
++    name,
++    input,
++  };
++};
++
++export const planShortcutList = (config: MacActionsSettings): MacActionPlan => ({
++  kind: "shortcut-list",
++  summary: "List enabled Shortcuts",
++  detail: "List the names of the Shortcuts the user enabled for agents.",
++  names: config.shortcuts,
++});
++
++// ---------------------------------------------------------------- errors
++
++export const AUTOMATION_DENIED_MESSAGE =
++  "macOS blocked this: Notchbee is not allowed to control that app. Ask the user to allow Notchbee in System Settings → Privacy & Security → Automation, then try again.";
++
++/** Turns what a failed `osascript` or `shortcuts` said into one clear sentence. */
++export const mapProcessFailure = (
++  tool: "osascript" | "shortcuts",
++  stderr: string,
++  exitCode: number | null,
++): string => {
++  const message = stderr.trim();
++  if (/-1743\b|not authorized to send apple events/i.test(message)) {
++    return AUTOMATION_DENIED_MESSAGE;
++  }
++  if (/-25211|assistive access|not allowed assistive/i.test(message)) {
++    return "macOS blocked this: Notchbee needs Accessibility access. Ask the user to allow Notchbee in System Settings → Privacy & Security → Accessibility, then try again.";
++  }
++  const notFound = /APP_NOT_FOUND:\s*([^\n(]+)/.exec(message);
++  if (notFound) {
++    return `${notFound[1]!.trim()} was not found on this Mac. Check the name and try again.`;
++  }
++  const notRunning = /APP_NOT_RUNNING:\s*([^\n(]+)/.exec(message);
++  if (notRunning) return `${notRunning[1]!.trim()} is not running. Open it first, then try again.`;
++  if (/\(-600\)|isn.t running|application isn.t running/i.test(message)) {
++    return "That app is not running. Open it first, then try again.";
++  }
++  if (
++    /-10814|can.t get application|can.t find app|application can.t be found|unable to find application/i.test(
++      message,
++    )
++  ) {
++    return "That app was not found on this Mac. Check the name and try again.";
++  }
++  if (/into type alias|can.t get alias|-43\b/i.test(message)) {
++    return "That file or folder was not found.";
++  }
++  if (/-1700|can.t make .* into type (text|string|Unicode)/i.test(message)) {
++    return "The clipboard does not hold text.";
++  }
++  if (/-128\b|user canceled/i.test(message)) return "The action was cancelled.";
++  if (tool === "shortcuts" && /couldn.t find shortcut|no shortcut/i.test(message)) {
++    return "That Shortcut was not found in the Shortcuts app. Check that it still exists and is named exactly as enabled.";
++  }
++  const detail = message === "" ? `exit code ${exitCode ?? "unknown"}` : clip(message, 400);
++  return `The action failed: ${detail}`;
++};
++
++export const TIMEOUT_MESSAGE =
++  "The action did not finish within 30 seconds and was stopped. If a macOS permission dialog is waiting, ask the user to answer it and try again.";
+diff --git a/apps/server/src/macActions/macActionsSettings.test.ts b/apps/server/src/macActions/macActionsSettings.test.ts
+new file mode 100644
+index 0000000..094a971
+--- /dev/null
++++ b/apps/server/src/macActions/macActionsSettings.test.ts
+@@ -0,0 +1,49 @@
++import { describe, expect, test } from "bun:test";
++import {
++  DEFAULT_SERVER_SETTINGS,
++  MAC_ACTION_BUILTIN_IDS,
++  ServerSettings,
++} from "@t3tools/contracts";
++import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
++import * as Schema from "effect/Schema";
++
++describe("macActions settings", () => {
++  test("defaults: on, every builtin on, no Shortcuts, raw AppleScript off", () => {
++    const { macActions } = DEFAULT_SERVER_SETTINGS;
++    expect(macActions.enabled).toBe(true);
++    expect(macActions.shortcuts).toEqual([]);
++    expect(macActions.rawAppleScript).toBe(false);
++    for (const id of MAC_ACTION_BUILTIN_IDS) expect(macActions.builtins[id]).toBe(true);
++  });
++
++  test("a settings file written before this existed decodes to the defaults", () => {
++    const decoded = Schema.decodeSync(ServerSettings)({});
++    expect(decoded.macActions).toEqual(DEFAULT_SERVER_SETTINGS.macActions);
++  });
++
++  test("a partial stored value fills in what is missing", () => {
++    const decoded = Schema.decodeSync(ServerSettings)({
++      macActions: { builtins: { open_app: false }, shortcuts: ["Morning"] },
++    });
++    expect(decoded.macActions.enabled).toBe(true);
++    expect(decoded.macActions.rawAppleScript).toBe(false);
++    expect(decoded.macActions.builtins).toEqual({ open_app: false });
++    expect(decoded.macActions.shortcuts).toEqual(["Morning"]);
++  });
++
++  test("a patch merges per field; shortcuts replace the list", () => {
++    const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
++      macActions: { rawAppleScript: true, builtins: { notify: false }, shortcuts: ["A", "B"] },
++    });
++    expect(first.macActions.rawAppleScript).toBe(true);
++    expect(first.macActions.builtins.notify).toBe(false);
++    expect(first.macActions.builtins.open_app).toBe(true);
++    expect(first.macActions.enabled).toBe(true);
++    const second = applyServerSettingsPatch(first, {
++      macActions: { shortcuts: ["C"], enabled: false },
++    });
++    expect(second.macActions.shortcuts).toEqual(["C"]);
++    expect(second.macActions.enabled).toBe(false);
++    expect(second.macActions.rawAppleScript).toBe(true);
++  });
++});
+diff --git a/apps/server/src/mcp/McpHttpServer.ts b/apps/server/src/mcp/McpHttpServer.ts
+index 2f8e6ca..8685b1c 100644
+--- a/apps/server/src/mcp/McpHttpServer.ts
++++ b/apps/server/src/mcp/McpHttpServer.ts
+@@ -15,6 +15,7 @@ import type * as Types from "effect/Types";
+ import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+ import {
++  DEFAULT_MAC_ACTIONS_SETTINGS,
+   DeviceToolError,
+   OrchestratorMcpFailure,
+   PreviewAutomationError,
+@@ -28,6 +29,7 @@ import * as ServerConfig from "../config.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+ import * as DeviceService from "../device/DeviceService.ts";
+ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
++import * as MacActionRunner from "../macActions/MacActionRunner.ts";
+ import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+ import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+@@ -61,6 +63,8 @@ import * as WorktreeMcpService from "./WorktreeMcpService.ts";
+ import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
+ import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
+ import * as DeviceHandlers from "./toolkits/device/handlers.ts";
++import * as MacActionsHandlers from "./toolkits/macActions/handlers.ts";
++import { MacActionsToolkit } from "./toolkits/macActions/tools.ts";
+ import {
+   DeviceScreenshotTool,
+   DeviceScreenshotToolkit,
+@@ -193,6 +197,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
+     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
+     Effect.orElseSucceed(() => false),
+   );
++  // Read per request, so the tool list follows the settings as they change.
++  const macActions = serverSettings.getSettings.pipe(
++    Effect.map((settings) => settings.macActions),
++    Effect.orElseSucceed(() => ({ ...DEFAULT_MAC_ACTIONS_SETTINGS, enabled: false })),
++  );
+   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
+     request: HttpServerRequest.HttpServerRequest,
+   ) {
+@@ -225,7 +234,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
+     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
+     const linkedEnvironments = yield* linksEnabled;
+     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
+-    return { ...limited, linkedEnvironments };
++    return { ...limited, linkedEnvironments, macActions: yield* macActions };
+   });
+   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
+   return Effect.fnUntraced(function* (httpEffect) {
+@@ -968,6 +977,12 @@ export const layerDeviceToolkit = Layer.mergeAll(
+   layerDeviceScreenshotRegistration,
+ );
+ 
++/** The approval service comes from the runtime layer, so cards and their answers share it. */
++export const layerMacActionsToolkit = toolkitRegistration(
++  MacActionsToolkit,
++  MacActionsHandlers.layer,
++).pipe(Layer.provide(MacActionRunner.layer));
++
+ /**
+  * `McpServer` for in-process calls, which provide `McpInvocationContext`
+  * around `callTool` as the auth middleware does for each /mcp request.
+@@ -1010,6 +1025,7 @@ export const layerTools = Layer.mergeAll(
+   layerPullRequestsToolkit,
+   layerDeviceToolkit,
+   layerHtmlToolkit,
++  layerMacActionsToolkit,
+ );
+ 
+ export const layer = layerMcpTransport(layerTools);
+diff --git a/apps/server/src/mcp/McpInvocationContext.ts b/apps/server/src/mcp/McpInvocationContext.ts
+index 9dd41ac..4f193cd 100644
+--- a/apps/server/src/mcp/McpInvocationContext.ts
++++ b/apps/server/src/mcp/McpInvocationContext.ts
+@@ -2,6 +2,7 @@ import { productName } from "@t3tools/contracts/engineBrand";
+ import {
+   type AuthMcpClientAccess,
+   type EnvironmentId,
++  type MacActionsSettings,
+   McpCapabilityUnavailableError,
+   OrchestratorMcpFailure,
+   PreviewAutomationUnavailableError,
+@@ -14,6 +15,7 @@ import * as Context from "effect/Context";
+ import * as Effect from "effect/Effect";
+ import * as Fiber from "effect/Fiber";
+ import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
++import { isMacToolEnabled } from "../macActions/MacActions.ts";
+ 
+ const ALL_MCP_CAPABILITIES = [
+   "preview",
+@@ -132,6 +134,8 @@ export interface McpInvocationScope {
+   readonly client: McpClientCaller | undefined;
+   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
+   readonly linkedEnvironments?: boolean;
++  /** The Mac actions settings as of this request; without it no Mac action is advertised. */
++  readonly macActions?: MacActionsSettings;
+ }
+ 
+ /**
+@@ -173,6 +177,18 @@ export const hiddenWhileLinksOff = (): boolean => {
+   return scope?.linkedEnvironments !== false;
+ };
+ 
++/**
++ * `McpSchema.EnabledWhen` for a Mac action tool: advertised only while the settings read for
++ * this request enable it. Handlers check again when called, since settings change mid-session.
++ */
++export const macToolEnabledWhen =
++  (tool: string) =>
++  (): boolean => {
++    const fiber = Fiber.getCurrent();
++    const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
++    return scope?.macActions !== undefined && isMacToolEnabled(scope.macActions, tool);
++  };
++
+ export type McpCapabilityError<C extends McpCapability> = C extends "preview"
+   ? PreviewAutomationUnavailableError
+   : McpCapabilityUnavailableError;
+diff --git a/apps/server/src/mcp/toolkits/macActions/handlers.ts b/apps/server/src/mcp/toolkits/macActions/handlers.ts
+new file mode 100644
+index 0000000..849ad20
+--- /dev/null
++++ b/apps/server/src/mcp/toolkits/macActions/handlers.ts
+@@ -0,0 +1,49 @@
++import * as Effect from "effect/Effect";
++
++import { runMacAction } from "../../../macActions/MacActionExecutor.ts";
++import * as McpInvocationContext from "../../McpInvocationContext.ts";
++import * as McpToolAccess from "../../McpToolAccess.ts";
++import {
++  MAC_APPLESCRIPT_TOOL,
++  MAC_SHORTCUT_RUN_TOOL,
++  MAC_SHORTCUTS_LIST_TOOL,
++} from "../../../macActions/MacActions.ts";
++import { MacActionsToolkit } from "./tools.ts";
++
++const MAX_REASON_CHARS = 300;
++
++/**
++ * Every Mac action acts as the calling thread: the approval card lands on it. The handler
++ * checks the settings itself on each call (`runMacAction`); the tool list only follows them.
++ */
++const handle = (tool: string) =>
++  McpToolAccess.actsAsCaller((input: { readonly reason?: string | undefined }) =>
++    Effect.gen(function* () {
++      const scope = yield* McpInvocationContext.McpInvocationContext;
++      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, tool);
++      const { reason, ...params } = input;
++      return yield* runMacAction({
++        tool,
++        params,
++        threadId: thread.threadId,
++        ...(reason === undefined || reason.trim() === ""
++          ? {}
++          : { reason: reason.trim().slice(0, MAX_REASON_CHARS) }),
++      });
++    }),
++  );
++
++export const layer = McpToolAccess.toLayer(MacActionsToolkit, {
++  [MAC_SHORTCUTS_LIST_TOOL]: handle(MAC_SHORTCUTS_LIST_TOOL),
++  [MAC_SHORTCUT_RUN_TOOL]: handle(MAC_SHORTCUT_RUN_TOOL),
++  mac_open_app: handle("mac_open_app"),
++  mac_open_url: handle("mac_open_url"),
++  mac_reveal_in_finder: handle("mac_reveal_in_finder"),
++  mac_clipboard_get: handle("mac_clipboard_get"),
++  mac_clipboard_set: handle("mac_clipboard_set"),
++  mac_frontmost_app: handle("mac_frontmost_app"),
++  mac_finder_selection: handle("mac_finder_selection"),
++  mac_media_control: handle("mac_media_control"),
++  mac_notify: handle("mac_notify"),
++  [MAC_APPLESCRIPT_TOOL]: handle(MAC_APPLESCRIPT_TOOL),
++});
+diff --git a/apps/server/src/mcp/toolkits/macActions/tools.test.ts b/apps/server/src/mcp/toolkits/macActions/tools.test.ts
+new file mode 100644
+index 0000000..490ea2a
+--- /dev/null
++++ b/apps/server/src/mcp/toolkits/macActions/tools.test.ts
+@@ -0,0 +1,96 @@
++import { describe, expect, test } from "bun:test";
++import { fileURLToPath } from "node:url";
++import { setEngineNativeDirectory } from "@t3tools/shared/engineNative";
++import { DEFAULT_MAC_ACTIONS_SETTINGS, type MacActionsSettings } from "@t3tools/contracts";
++import * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import { McpSchema } from "effect/ai";
++
++import * as McpInvocationContext from "../../McpInvocationContext.ts";
++
++// The server's import graph requires native addons by path; point it at this package's modules.
++setEngineNativeDirectory(fileURLToPath(new URL("../../../..", import.meta.url)));
++const { MacActionsToolkit } = await import("./tools.ts");
++
++const EXPECTED = [
++  "mac_shortcuts_list",
++  "mac_shortcut_run",
++  "mac_open_app",
++  "mac_open_url",
++  "mac_reveal_in_finder",
++  "mac_clipboard_get",
++  "mac_clipboard_set",
++  "mac_frontmost_app",
++  "mac_finder_selection",
++  "mac_media_control",
++  "mac_notify",
++  "mac_run_applescript",
++];
++
++const scopeWith = (macActions: MacActionsSettings | undefined) =>
++  ({
++    environmentId: "env",
++    capabilities: new Set(),
++    issuedAt: 0,
++    requestNamespace: "ns",
++    thread: undefined,
++    client: undefined,
++    ...(macActions === undefined ? {} : { macActions }),
++  }) as unknown as McpInvocationContext.McpInvocationScope;
++
++/** What tools/list would advertise for a request carrying `macActions`. */
++const advertised = (macActions: MacActionsSettings | undefined) =>
++  Effect.runSync(
++    Effect.sync(() =>
++      Object.values(MacActionsToolkit.tools)
++        .filter((tool) => {
++          const enabledWhen = Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen);
++          return enabledWhen === undefined ? true : enabledWhen({} as never);
++        })
++        .map((tool) => tool.name),
++    ).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scopeWith(macActions))),
++  );
++
++describe("advertised tools", () => {
++  test("the toolkit declares every Mac action", () => {
++    expect(Object.keys(MacActionsToolkit.tools).sort()).toEqual([...EXPECTED].sort());
++  });
++
++  test("by default: the builtins, not Shortcuts or raw AppleScript", () => {
++    const names = advertised(DEFAULT_MAC_ACTIONS_SETTINGS);
++    expect(names).toContain("mac_open_app");
++    expect(names).toContain("mac_notify");
++    expect(names).not.toContain("mac_shortcuts_list");
++    expect(names).not.toContain("mac_shortcut_run");
++    expect(names).not.toContain("mac_run_applescript");
++    expect(names).toHaveLength(9);
++  });
++
++  test("only what is enabled is advertised", () => {
++    const names = advertised({
++      ...DEFAULT_MAC_ACTIONS_SETTINGS,
++      builtins: { open_app: false, notify: false },
++      shortcuts: ["Morning"],
++      rawAppleScript: true,
++    });
++    expect(names).not.toContain("mac_open_app");
++    expect(names).not.toContain("mac_notify");
++    expect(names).toContain("mac_open_url");
++    expect(names).toContain("mac_shortcuts_list");
++    expect(names).toContain("mac_shortcut_run");
++    expect(names).toContain("mac_run_applescript");
++  });
++
++  test("nothing is advertised when disabled, or when the request carries no settings", () => {
++    expect(
++      advertised({ ...DEFAULT_MAC_ACTIONS_SETTINGS, enabled: false, rawAppleScript: true }),
++    ).toEqual([]);
++    expect(advertised(undefined)).toEqual([]);
++  });
++
++  test("every tool takes parameters that serialize as an object", () => {
++    for (const tool of Object.values(MacActionsToolkit.tools)) {
++      expect(Object.keys(tool.parametersSchema.fields).length).toBeGreaterThan(0);
++    }
++  });
++});
+diff --git a/apps/server/src/mcp/toolkits/macActions/tools.ts b/apps/server/src/mcp/toolkits/macActions/tools.ts
+new file mode 100644
+index 0000000..fb5c727
+--- /dev/null
++++ b/apps/server/src/mcp/toolkits/macActions/tools.ts
+@@ -0,0 +1,139 @@
++import { OrchestratorMcpFailure } from "@t3tools/contracts";
++import * as Schema from "effect/Schema";
++import * as McpSchema from "effect/ai/McpSchema";
++import * as Tool from "effect/ai/Tool";
++import * as Toolkit from "effect/ai/Toolkit";
++
++import {
++  MAC_APPLESCRIPT_TOOL,
++  MAC_MEDIA_APPS,
++  MAC_MEDIA_COMMANDS,
++  MAC_SHORTCUT_RUN_TOOL,
++  MAC_SHORTCUTS_LIST_TOOL,
++} from "../../../macActions/MacActions.ts";
++import * as MacActionRunner from "../../../macActions/MacActionRunner.ts";
++import * as MacActionApproval from "../../../orchestration-v2/MacActionApproval.ts";
++import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
++import * as ServerSettings from "../../../serverSettings.ts";
++import * as McpInvocationContext from "../../McpInvocationContext.ts";
++
++const dependencies = [
++  McpInvocationContext.McpInvocationContext,
++  ThreadManagementService.ThreadManagementService,
++  ServerSettings.ServerSettingsService,
++  MacActionApproval.MacActionApprovalService,
++  MacActionRunner.MacActionRunner,
++];
++
++const Result = Schema.Struct({
++  output: Schema.String.annotate({ description: "What the action produced." }),
++});
++
++const ASKS = "The user approves each call in the notch; if they deny it, nothing runs.";
++
++// An empty parameter struct serializes as `anyOf [object, array]`, which some providers reject
++// and then drop every tool on the server with it, so every tool takes an optional reason.
++const reason = Schema.optional(
++  Schema.String.annotate({
++    description: "Why you are doing this. Shown to the user on the approval card.",
++  }),
++);
++
++const text = (description: string) => Schema.String.annotate({ description });
++
++const mac = <const Name extends string, Fields extends Schema.Struct.Fields>(
++  name: Name,
++  config: {
++    readonly title: string;
++    readonly description: string;
++    readonly fields: Fields;
++    readonly destructive?: boolean;
++  },
++) =>
++  Tool.make(name, {
++    description: `${config.description} ${ASKS}`,
++    parameters: Schema.Struct({ ...config.fields, reason }),
++    success: Result,
++    failure: OrchestratorMcpFailure,
++    dependencies,
++  })
++    .annotate(Tool.Title, config.title)
++    .annotate(Tool.Readonly, false)
++    .annotate(Tool.Destructive, config.destructive === true)
++    .annotate(Tool.Idempotent, false)
++    .annotate(Tool.OpenWorld, true)
++    .annotate(McpSchema.EnabledWhen, McpInvocationContext.macToolEnabledWhen(name));
++
++export const MacActionsToolkit = Toolkit.make(
++  mac(MAC_SHORTCUTS_LIST_TOOL, {
++    title: "List Shortcuts",
++    description: "List the Shortcuts the user enabled for agents. Only these can be run.",
++    fields: {},
++  }),
++  mac(MAC_SHORTCUT_RUN_TOOL, {
++    title: "Run Shortcut",
++    description:
++      "Run one of the user's enabled Shortcuts and return its text output. Names not listed by mac_shortcuts_list are refused.",
++    fields: {
++      name: text("Exact Shortcut name."),
++      input: Schema.optional(text("Text input for the Shortcut.")),
++    },
++    destructive: true,
++  }),
++  mac("mac_open_app", {
++    title: "Open app",
++    description: "Open an app on the user's Mac and bring it forward.",
++    fields: { name: text("App name, such as Safari.") },
++  }),
++  mac("mac_open_url", {
++    title: "Open link",
++    description: "Open an http, https or mailto link in the user's default app for it.",
++    fields: { url: text("The link.") },
++  }),
++  mac("mac_reveal_in_finder", {
++    title: "Reveal in Finder",
++    description: "Show a file or folder in a Finder window.",
++    fields: { path: text("Absolute path, or starting with ~/.") },
++  }),
++  mac("mac_clipboard_get", {
++    title: "Read clipboard",
++    description: "Read the text on the user's clipboard.",
++    fields: {},
++  }),
++  mac("mac_clipboard_set", {
++    title: "Set clipboard",
++    description: "Replace the user's clipboard with text.",
++    fields: { text: text("The text to put on the clipboard.") },
++    destructive: true,
++  }),
++  mac("mac_frontmost_app", {
++    title: "Frontmost app",
++    description: "Get the name of the frontmost app and the title of its front window.",
++    fields: {},
++  }),
++  mac("mac_finder_selection", {
++    title: "Finder selection",
++    description: "Get the POSIX paths of the files and folders selected in Finder.",
++    fields: {},
++  }),
++  mac("mac_media_control", {
++    title: "Control music",
++    description: "Play, pause, skip or go back in Music or Spotify, which must already be running.",
++    fields: {
++      app: Schema.Literals(MAC_MEDIA_APPS).annotate({ description: "Which app." }),
++      command: Schema.Literals(MAC_MEDIA_COMMANDS).annotate({ description: "What to do." }),
++    },
++  }),
++  mac("mac_notify", {
++    title: "Show notification",
++    description: "Show a macOS notification.",
++    fields: { title: text("Notification title."), body: text("Notification text.") },
++  }),
++  mac(MAC_APPLESCRIPT_TOOL, {
++    title: "Run AppleScript",
++    description:
++      "Run AppleScript on the user's Mac and return its result. The user reads the whole script before approving. Prefer the other mac_ tools when one fits.",
++    fields: { script: text("The AppleScript source.") },
++    destructive: true,
++  }),
++);
+diff --git a/apps/server/src/orchestration-v2/MacActionApproval.test.ts b/apps/server/src/orchestration-v2/MacActionApproval.test.ts
+new file mode 100644
+index 0000000..c00eb3c
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/MacActionApproval.test.ts
+@@ -0,0 +1,269 @@
++import { describe, expect, test } from "bun:test";
++import type { OrchestrationV2DomainEvent, RuntimeRequestId } from "@t3tools/contracts";
++import { ThreadId } from "@t3tools/contracts";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++import * as Layer from "effect/Layer";
++
++import * as EventSink from "./EventSink.ts";
++import * as MacActionApproval from "./MacActionApproval.ts";
++import * as ProjectionStore from "./ProjectionStore.ts";
++
++const threadId = ThreadId.make("thread-1");
++
++interface World {
++  /** What the projection says the request's status is. */
++  status: "pending" | "resolved" | "cancelled";
++  decision: string | undefined;
++  runningRun: string | undefined;
++  readonly written: Array<OrchestrationV2DomainEvent>;
++}
++
++const makeLayer = (world: World) => {
++  const run = { id: "run-1", rootNodeId: "node-root" };
++  const sink = {
++    write: ({ events }: { readonly events: ReadonlyArray<OrchestrationV2DomainEvent> }) =>
++      Effect.sync(() => {
++        world.written.push(...events);
++        return [];
++      }),
++  };
++  const projections = {
++    getRunningTurnContext: () =>
++      Effect.succeed(
++        world.runningRun === undefined
++          ? { run: undefined, providerThread: undefined, providerTurn: undefined }
++          : {
++              run: { ...run, id: world.runningRun },
++              providerThread: {
++                id: "provider-thread-1",
++                driver: "claudeAgent",
++                providerInstanceId: "claudeAgent",
++                providerSessionId: "provider-session-1",
++              },
++              providerTurn: { id: "provider-turn-1" },
++            },
++      ),
++    getNextTurnItemOrdinal: () => Effect.succeed(7),
++    getRuntimeRequest: (_thread: unknown, id: RuntimeRequestId) =>
++      Effect.succeed({ id, status: world.status, decision: world.decision }),
++  };
++  let counter = 0;
++  const ids = {
++    allocate: {
++      runtimeRequest: () => Effect.succeed(`request-${++counter}`),
++      event: () => Effect.succeed(`event-${++counter}`),
++    },
++    derive: {
++      approvalNode: ({ requestId }: { requestId: string }) => `node-${requestId}`,
++      approvalTurnItem: ({ requestId }: { requestId: string }) => `item-${requestId}`,
++    },
++  };
++  return MacActionApproval.layer.pipe(
++    Layer.provide(
++      Layer.mergeAll(
++        Layer.succeed(EventSink.EventSinkV2, sink as never),
++        Layer.succeed(ProjectionStore.ProjectionStoreV2, projections as never),
++        Layer.succeed(IdAllocator.IdAllocatorV2, ids as never),
++      ),
++    ),
++  );
++};
++
++const newWorld = (): World => ({
++  status: "pending",
++  decision: undefined,
++  runningRun: "run-1",
++  written: [],
++});
++
++const withService = <A>(
++  world: World,
++  use: (service: MacActionApproval.MacActionApprovalShape) => Effect.Effect<A>,
++) =>
++  Effect.runPromise(
++    Effect.gen(function* () {
++      return yield* use(yield* MacActionApproval.MacActionApprovalService);
++    }).pipe(Effect.provide(makeLayer(world))),
++  );
++
++const ask = {
++  threadId,
++  summary: "Open app: Safari",
++  detail: 'Open and bring forward the app "Safari".',
++};
++
++const requestFor = (world: World) => {
++  const event = world.written.find((candidate) => candidate.type === "runtime-request.updated");
++  if (event?.type !== "runtime-request.updated") throw new Error("no request was raised");
++  return event.payload;
++};
++
++describe("MacActionApproval", () => {
++  test("raises the card a provider approval would, readable by the notch", async () => {
++    const world = newWorld();
++    await withService(world, (service) =>
++      Effect.gen(function* () {
++        const fiber = yield* Effect.forkChild(service.request(ask));
++        yield* Effect.sleep("50 millis");
++        const request = requestFor(world);
++        expect(request.kind).toBe("mcp-elicitation");
++        expect(request.status).toBe("pending");
++        expect(request.responseCapability).toEqual({
++          type: "live",
++          providerSessionId: "provider-session-1",
++        });
++        const item = world.written.find((event) => event.type === "turn-item.updated");
++        if (item?.type !== "turn-item.updated" || item.payload.type !== "approval_request") {
++          throw new Error("no approval item");
++        }
++        expect(item.payload.status).toBe("waiting");
++        expect(item.payload.appName).toBe("Open app: Safari");
++        expect(item.payload.reason).toContain("Safari");
++        expect(item.payload.requestKind).toBe("mcp-elicitation");
++        const node = world.written.find((event) => event.type === "node.updated");
++        if (node?.type !== "node.updated") throw new Error("no node");
++        expect(node.payload.kind).toBe("approval_request");
++        expect(node.payload.status).toBe("waiting");
++        yield* service.resolve(request.id, "accept");
++        const outcome = yield* Fiber.join(fiber);
++        expect(outcome).toEqual({ status: "approved" });
++      }),
++    );
++  });
++
++  test("waits: nothing is approved until the user answers", async () => {
++    const world = newWorld();
++    await withService(world, (service) =>
++      Effect.gen(function* () {
++        const done = yield* Deferred.make<void>();
++        const fiber = yield* Effect.forkChild(
++          service.request(ask).pipe(Effect.tap(() => Deferred.succeed(done, undefined))),
++        );
++        yield* Effect.sleep("300 millis");
++        expect(yield* Deferred.isDone(done)).toBe(false);
++        yield* service.resolve(requestFor(world).id, "decline");
++        expect(yield* Fiber.join(fiber)).toEqual({ status: "denied", reason: "declined" });
++      }),
++    );
++  });
++
++  test("decline and cancel deny; the accept variants approve once", async () => {
++    for (const [decision, expected] of [
++      ["decline", "denied"],
++      ["cancel", "denied"],
++      ["accept", "approved"],
++      ["acceptForSession", "approved"],
++      ["acceptAlways", "approved"],
++    ] as const) {
++      const world = newWorld();
++      const outcome = await withService(world, (service) =>
++        Effect.gen(function* () {
++          const fiber = yield* Effect.forkChild(service.request(ask));
++          yield* Effect.sleep("30 millis");
++          yield* service.resolve(requestFor(world).id, decision);
++          return yield* Fiber.join(fiber);
++        }),
++      );
++      expect(outcome.status).toBe(expected);
++    }
++  });
++
++  test("each call raises its own card: approving one does not approve the next", async () => {
++    const world = newWorld();
++    await withService(world, (service) =>
++      Effect.gen(function* () {
++        const first = yield* Effect.forkChild(service.request(ask));
++        yield* Effect.sleep("30 millis");
++        yield* service.resolve(requestFor(world).id, "accept");
++        yield* Fiber.join(first);
++        const raised = world.written.filter(
++          (event) => event.type === "runtime-request.updated",
++        ).length;
++        const second = yield* Effect.forkChild(service.request(ask));
++        yield* Effect.sleep("30 millis");
++        expect(
++          world.written.filter((event) => event.type === "runtime-request.updated").length,
++        ).toBe(raised + 1);
++        expect(second.pollUnsafe()).toBeUndefined();
++        yield* Fiber.interrupt(second);
++      }),
++    );
++  });
++
++  test("answers to its requests are claimed, so they never reach the provider session", async () => {
++    const world = newWorld();
++    await withService(world, (service) =>
++      Effect.gen(function* () {
++        const fiber = yield* Effect.forkChild(service.request(ask));
++        yield* Effect.sleep("30 millis");
++        const id = requestFor(world).id;
++        yield* service.resolve(id, "accept");
++        yield* Fiber.join(fiber);
++        // A late delivery of the same answer is still not the provider's.
++        expect(yield* service.resolve(id, "accept")).toBe(true);
++        expect(yield* service.resolve("some-provider-request" as RuntimeRequestId, "accept")).toBe(
++          false,
++        );
++      }),
++    );
++  });
++
++  test("a decision the projection recorded is honored without the delivery", async () => {
++    const world = newWorld();
++    const outcome = await withService(world, (service) =>
++      Effect.gen(function* () {
++        const fiber = yield* Effect.forkChild(service.request(ask));
++        yield* Effect.sleep("30 millis");
++        world.status = "resolved";
++        world.decision = "decline";
++        return yield* Fiber.join(fiber);
++      }),
++    );
++    expect(outcome).toEqual({ status: "denied", reason: "declined" });
++  });
++
++  test("a turn that ended denies and takes the card down", async () => {
++    const world = newWorld();
++    const outcome = await withService(world, (service) =>
++      Effect.gen(function* () {
++        const fiber = yield* Effect.forkChild(service.request(ask));
++        yield* Effect.sleep("30 millis");
++        world.runningRun = undefined;
++        return yield* Fiber.join(fiber);
++      }),
++    );
++    expect(outcome).toEqual({ status: "denied", reason: "interrupted" });
++    const last = world.written.filter((event) => event.type === "runtime-request.updated").at(-1);
++    if (last?.type !== "runtime-request.updated") throw new Error("missing");
++    expect(last.payload.status).toBe("cancelled");
++  });
++
++  test("interrupting the caller withdraws the card", async () => {
++    const world = newWorld();
++    await withService(world, (service) =>
++      Effect.gen(function* () {
++        const fiber = yield* Effect.forkChild(service.request(ask));
++        yield* Effect.sleep("30 millis");
++        yield* Fiber.interrupt(fiber);
++        const updates = world.written.filter((event) => event.type === "runtime-request.updated");
++        const last = updates.at(-1);
++        if (last?.type !== "runtime-request.updated") throw new Error("missing");
++        expect(last.payload.status).toBe("cancelled");
++        const item = world.written.filter((event) => event.type === "turn-item.updated").at(-1);
++        if (item?.type !== "turn-item.updated") throw new Error("missing");
++        expect(item.payload.status).toBe("cancelled");
++      }),
++    );
++  });
++
++  test("with no running turn there is nobody to ask: denied, no card", async () => {
++    const world = newWorld();
++    world.runningRun = undefined;
++    const outcome = await withService(world, (service) => service.request(ask));
++    expect(outcome).toEqual({ status: "denied", reason: "no-active-turn" });
++    expect(world.written).toHaveLength(0);
++  });
++});
+diff --git a/apps/server/src/orchestration-v2/MacActionApproval.ts b/apps/server/src/orchestration-v2/MacActionApproval.ts
+new file mode 100644
+index 0000000..202202a
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/MacActionApproval.ts
+@@ -0,0 +1,291 @@
++/**
++ * Approval cards for Mac actions an agent asks for over MCP.
++ *
++ * A Mac action is not a provider tool call, so no adapter raises its approval. This service
++ * raises the same `approval_request` item and runtime request an adapter would, on the calling
++ * thread's running turn. Clients answer it through `runtime-request.respond` like any provider
++ * approval (the notch's approve/deny). Dispatch records the answer, then the effect worker calls
++ * `RuntimeRequestService.respond`, which hands the decision to `resolve` here instead of the
++ * provider session, which never knew the request.
++ *
++ * The call always asks, whatever the thread's runtime mode. "Accept for session" and "accept
++ * always" count as one approval: nothing is remembered.
++ */
++import {
++  type OrchestrationV2DomainEvent,
++  type OrchestrationV2ExecutionNode,
++  type OrchestrationV2RuntimeRequest,
++  type OrchestrationV2TurnItem,
++  type ProviderApprovalDecision,
++  type RuntimeRequestId,
++  type ThreadId,
++} from "@t3tools/contracts";
++import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
++import * as Context from "effect/Context";
++import * as DateTime from "effect/DateTime";
++import * as Deferred from "effect/Deferred";
++import * as Duration from "effect/Duration";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++
++import * as EventSink from "./EventSink.ts";
++import * as ProjectionStore from "./ProjectionStore.ts";
++
++export const MAC_ACTION_REQUEST_PREFIX = "mac-action";
++
++/** How long a card waits for an answer before the action is dropped. */
++export const MAC_ACTION_APPROVAL_TIMEOUT = Duration.minutes(10);
++const WATCH_INTERVAL = Duration.seconds(1);
++
++export interface MacActionApprovalRequest {
++  readonly threadId: ThreadId;
++  /** One line the card shows as the action, such as "Open app: Safari". */
++  readonly summary: string;
++  /** Everything the user needs to judge it: parameters, or the full script. */
++  readonly detail: string;
++}
++
++export type MacActionApprovalOutcome =
++  | { readonly status: "approved" }
++  | {
++      readonly status: "denied";
++      readonly reason: "declined" | "interrupted" | "timed-out" | "no-active-turn";
++    };
++
++export interface MacActionApprovalShape {
++  /** Raises the card and waits for the user. Interrupting the caller withdraws the card. */
++  readonly request: (input: MacActionApprovalRequest) => Effect.Effect<MacActionApprovalOutcome>;
++  /**
++   * Called when a client answered a runtime request. True when the request was a pending Mac
++   * action, which is then not for the provider session.
++   */
++  readonly resolve: (
++    requestId: RuntimeRequestId,
++    decision: ProviderApprovalDecision | undefined,
++  ) => Effect.Effect<boolean>;
++}
++
++export class MacActionApprovalService extends Context.Service<
++  MacActionApprovalService,
++  MacActionApprovalShape
++>()("t3/orchestration-v2/MacActionApproval/MacActionApprovalService") {}
++
++const isApproval = (decision: ProviderApprovalDecision | undefined) =>
++  decision === "accept" || decision === "acceptForSession" || decision === "acceptAlways";
++
++export const layer = Layer.effect(
++  MacActionApprovalService,
++  Effect.gen(function* () {
++    const eventSink = yield* EventSink.EventSinkV2;
++    const projections = yield* ProjectionStore.ProjectionStoreV2;
++    const idAllocator = yield* IdAllocator.IdAllocatorV2;
++    const waiting = new Map<
++      RuntimeRequestId,
++      Deferred.Deferred<ProviderApprovalDecision | undefined>
++    >();
++    // Requests this process raised. Their answers must never reach the provider session, even
++    // when the poll below saw the recorded decision before the effect worker delivered it.
++    const raised = new Set<RuntimeRequestId>();
++    const remember = (requestId: RuntimeRequestId) => {
++      raised.add(requestId);
++      if (raised.size > 1_000) {
++        const oldest = raised.values().next();
++        if (!oldest.done) raised.delete(oldest.value);
++      }
++    };
++
++    const request = Effect.fn("MacActionApproval.request")(function* (input) {
++      const context = yield* projections.getRunningTurnContext(input.threadId);
++      const { run, providerThread, providerTurn } = context;
++      const providerSessionId = providerThread?.providerSessionId ?? null;
++      if (
++        run === undefined ||
++        run.rootNodeId === null ||
++        providerThread === undefined ||
++        providerTurn === undefined ||
++        providerSessionId === null
++      ) {
++        return { status: "denied", reason: "no-active-turn" } as const;
++      }
++      const createdAt = yield* DateTime.now;
++      const nativeRequestId = `${MAC_ACTION_REQUEST_PREFIX}:${crypto.randomUUID()}`;
++      const requestId = yield* idAllocator.allocate.runtimeRequest({
++        driver: providerThread.driver,
++        providerTurnId: providerTurn.id,
++        nativeRequestId,
++      });
++      const nodeId = idAllocator.derive.approvalNode({ requestId });
++      const ordinal = yield* projections.getNextTurnItemOrdinal(input.threadId);
++      const node: OrchestrationV2ExecutionNode = {
++        id: nodeId,
++        threadId: input.threadId,
++        runId: run.id,
++        parentNodeId: run.rootNodeId,
++        rootNodeId: run.rootNodeId,
++        kind: "approval_request",
++        status: "waiting",
++        countsForRun: false,
++        providerThreadId: providerThread.id,
++        providerTurnId: providerTurn.id,
++        nativeItemRef: null,
++        runtimeRequestId: requestId,
++        checkpointScopeId: null,
++        startedAt: createdAt,
++        completedAt: null,
++      };
++      const runtimeRequest: OrchestrationV2RuntimeRequest = {
++        id: requestId,
++        nodeId,
++        providerTurnId: providerTurn.id,
++        nativeRequestRef: {
++          driver: providerThread.driver,
++          nativeId: nativeRequestId,
++          strength: "strong",
++        },
++        // The notch shows this kind with the item's appName as the action and its reason as detail.
++        kind: "mcp-elicitation",
++        status: "pending",
++        responseCapability: { type: "live", providerSessionId },
++        createdAt,
++        resolvedAt: null,
++      };
++      const turnItem: OrchestrationV2TurnItem = {
++        id: idAllocator.derive.approvalTurnItem({ requestId }),
++        threadId: input.threadId,
++        runId: run.id,
++        nodeId,
++        providerThreadId: providerThread.id,
++        providerTurnId: providerTurn.id,
++        nativeItemRef: null,
++        parentItemId: null,
++        ordinal,
++        status: "waiting",
++        title: null,
++        startedAt: createdAt,
++        completedAt: null,
++        updatedAt: createdAt,
++        type: "approval_request",
++        requestId,
++        requestKind: "mcp-elicitation",
++        appName: input.summary,
++        reason: input.detail,
++        prompt: input.detail,
++      };
++      const event = <Type extends OrchestrationV2DomainEvent["type"]>(
++        type: Type,
++        payload: Extract<OrchestrationV2DomainEvent, { readonly type: Type }>["payload"],
++        occurredAt: DateTime.Utc,
++      ) =>
++        idAllocator.allocate.event({ threadId: input.threadId, providerSessionId }).pipe(
++          Effect.map(
++            (id) =>
++              ({
++                id,
++                type,
++                threadId: input.threadId,
++                runId: run.id,
++                nodeId,
++                driver: providerThread.driver,
++                providerInstanceId: providerThread.providerInstanceId,
++                occurredAt,
++                payload,
++              }) as OrchestrationV2DomainEvent,
++          ),
++        );
++      const withdraw = Effect.gen(function* () {
++        const now = yield* DateTime.now;
++        yield* eventSink.write({
++          events: [
++            yield* event(
++              "runtime-request.updated",
++              { ...runtimeRequest, status: "cancelled", resolvedAt: now },
++              now,
++            ),
++            yield* event("node.updated", { ...node, status: "cancelled", completedAt: now }, now),
++            yield* event(
++              "turn-item.updated",
++              { ...turnItem, status: "cancelled", completedAt: now, updatedAt: now },
++              now,
++            ),
++          ],
++        });
++      }).pipe(Effect.ignore);
++
++      const answered = yield* Deferred.make<ProviderApprovalDecision | undefined>();
++      waiting.set(requestId, answered);
++      remember(requestId);
++      yield* eventSink.write({
++        events: [
++          yield* event("node.updated", node, createdAt),
++          yield* event("runtime-request.updated", runtimeRequest, createdAt),
++          yield* event("turn-item.updated", turnItem, createdAt),
++        ],
++      });
++
++      // The user's answer reaches `answered` through `resolve`. Dispatch records it before that,
++      // so the poll also reads a recorded decision, and it notices the card or the turn ending
++      // some other way (interrupt, stop, a client cancelling it), which means no.
++      const poll = Effect.gen(function* () {
++        const current = yield* projections.getRuntimeRequest(input.threadId, requestId);
++        if (current === undefined) return "interrupted" as const;
++        if (current.status === "resolved") return { decision: current.decision } as const;
++        if (current.status !== "pending") return "interrupted" as const;
++        const turn = yield* projections.getRunningTurnContext(input.threadId);
++        return turn.run?.id === run.id ? undefined : ("interrupted" as const);
++      }).pipe(Effect.orElseSucceed(() => undefined));
++      const watch = Effect.gen(function* () {
++        while (true) {
++          const ended = yield* poll;
++          if (ended !== undefined) return ended;
++          yield* Effect.sleep(WATCH_INTERVAL);
++        }
++      });
++      const waitForAnswer = Effect.raceFirst(
++        Deferred.await(answered).pipe(Effect.map((decision) => ({ decision }) as const)),
++        watch,
++      ).pipe(Effect.timeoutOption(MAC_ACTION_APPROVAL_TIMEOUT));
++
++      return yield* waitForAnswer.pipe(
++        Effect.flatMap((result): Effect.Effect<MacActionApprovalOutcome> => {
++          if (result._tag === "None") {
++            return withdraw.pipe(Effect.as({ status: "denied", reason: "timed-out" } as const));
++          }
++          if (result.value === "interrupted") {
++            return withdraw.pipe(Effect.as({ status: "denied", reason: "interrupted" } as const));
++          }
++          return Effect.succeed(
++            isApproval(result.value.decision)
++              ? ({ status: "approved" } as const)
++              : ({ status: "denied", reason: "declined" } as const),
++          );
++        }),
++        // The caller was interrupted: take the card down so it cannot be approved for nothing.
++        Effect.onInterrupt(() => withdraw),
++        Effect.ensuring(Effect.sync(() => waiting.delete(requestId))),
++      );
++    });
++
++    const resolve: MacActionApprovalShape["resolve"] = (requestId, decision) =>
++      Effect.suspend(() => {
++        if (!raised.has(requestId)) return Effect.succeed(false);
++        const pending = waiting.get(requestId);
++        return pending === undefined
++          ? Effect.succeed(true)
++          : Deferred.succeed(pending, decision).pipe(Effect.as(true));
++      });
++
++    return MacActionApprovalService.of({
++      // A failed read of the projection means no turn we can ask on: deny.
++      request: (input) =>
++        request(input).pipe(
++          Effect.catch(() =>
++            Effect.succeed({
++              status: "denied",
++              reason: "no-active-turn",
++            } as MacActionApprovalOutcome),
++          ),
++        ),
++      resolve,
++    });
++  }),
++);
+diff --git a/apps/server/src/orchestration-v2/RuntimeRequestService.ts b/apps/server/src/orchestration-v2/RuntimeRequestService.ts
+index 6bd4210..459470b 100644
+--- a/apps/server/src/orchestration-v2/RuntimeRequestService.ts
++++ b/apps/server/src/orchestration-v2/RuntimeRequestService.ts
+@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
+ import * as Option from "effect/Option";
+ import * as Schema from "effect/Schema";
+ 
++import * as MacActionApproval from "./MacActionApproval.ts";
+ import * as ProjectionStore from "./ProjectionStore.ts";
+ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+ 
+@@ -67,12 +68,15 @@ export class RuntimeRequestServiceV2 extends Context.Service<
+ export const layer: Layer.Layer<
+   RuntimeRequestServiceV2,
+   never,
+-  ProjectionStore.ProjectionStoreV2 | ProviderSessionManager.ProviderSessionManagerV2
++  | ProjectionStore.ProjectionStoreV2
++  | ProviderSessionManager.ProviderSessionManagerV2
++  | MacActionApproval.MacActionApprovalService
+ > = Layer.effect(
+   RuntimeRequestServiceV2,
+   Effect.gen(function* () {
+     const projections = yield* ProjectionStore.ProjectionStoreV2;
+     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
++    const macActions = yield* MacActionApproval.MacActionApprovalService;
+ 
+     return RuntimeRequestServiceV2.of({
+       respond: Effect.fn("RuntimeRequestService.respond")(
+@@ -106,6 +110,8 @@ export const layer: Layer.Layer<
+               requestId: input.requestId,
+             });
+           }
++          // A Mac action's approval is waiting in this process; the provider session never saw it.
++          if (yield* macActions.resolve(input.requestId, input.decision)) return;
+           const session = yield* sessions.get(input.providerSessionId);
+           if (Option.isNone(session)) {
+             return yield* new RuntimeRequestResponseExecutionError({
+diff --git a/apps/server/src/orchestration-v2/runtimeLayer.ts b/apps/server/src/orchestration-v2/runtimeLayer.ts
+index ba1dada..9902299 100644
+--- a/apps/server/src/orchestration-v2/runtimeLayer.ts
++++ b/apps/server/src/orchestration-v2/runtimeLayer.ts
+@@ -50,6 +50,7 @@ import * as RunExecutionService from "./RunExecutionService.ts";
+ import * as RunFinalizationService from "./RunFinalizationService.ts";
+ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
+ import * as RuntimePolicy from "./RuntimePolicy.ts";
++import * as MacActionApproval from "./MacActionApproval.ts";
+ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
+ import * as ThreadManagementService from "./ThreadManagementService.ts";
+ import * as ThreadLaunchService from "./ThreadLaunchService.ts";
+@@ -180,8 +181,14 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
+ const layerProviderTurnControlServiceProvided = ProviderTurnControlService.layer.pipe(
+   Layer.provide(Layer.merge(ProjectionStore.layer, layerProviderSessionManagerProvided)),
+ );
++/** Shared with /mcp, which raises the cards that RuntimeRequestService answers. */
++export const layerMacActionApproval = MacActionApproval.layer.pipe(
++  Layer.provide(Layer.mergeAll(layerEventSink, ProjectionStore.layer, IdAllocator.layer)),
++);
+ const layerRuntimeRequestServiceProvided = RuntimeRequestService.layer.pipe(
+-  Layer.provide(Layer.merge(ProjectionStore.layer, layerProviderSessionManagerProvided)),
++  Layer.provide(
++    Layer.mergeAll(ProjectionStore.layer, layerProviderSessionManagerProvided, layerMacActionApproval),
++  ),
+ );
+ const layerCheckpointRollbackServiceProvided = CheckpointRollbackService.layer.pipe(
+   Layer.provide(
+diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
+index cf8068a..78ed150 100644
+--- a/apps/server/src/server.ts
++++ b/apps/server/src/server.ts
+@@ -714,6 +714,8 @@ const layerMakeRoutes = Layer.mergeAll(
+     speechStreamRouteLayer,
+   ),
+   McpHttpServer.layer.pipe(
++    // The same instance RuntimeRequestService answers through, by layer memoization.
++    Layer.provide(RuntimeLayer.layerMacActionApproval),
+     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+   ),
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index 8dd47df..b7aab7a 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -27,6 +27,7 @@ export * from "./checkpointDiff.ts";
+ export * from "./model.ts";
+ export * from "./keybindings.ts";
+ export * from "./server.ts";
++export * from "./macActions.ts";
+ export * from "./settings.ts";
+ export * from "./managedPolicy.ts";
+ export * from "./git.ts";
+diff --git a/packages/contracts/src/macActions.ts b/packages/contracts/src/macActions.ts
+new file mode 100644
+index 0000000..6cc70a2
+--- /dev/null
++++ b/packages/contracts/src/macActions.ts
+@@ -0,0 +1,46 @@
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++
++/** Built-in Mac actions an agent can ask for, one fixed script each. */
++export const MAC_ACTION_BUILTIN_IDS = [
++  "open_app",
++  "open_url",
++  "reveal_in_finder",
++  "clipboard_get",
++  "clipboard_set",
++  "frontmost_app",
++  "finder_selection",
++  "media_control",
++  "notify",
++] as const;
++export type MacActionBuiltinId = (typeof MAC_ACTION_BUILTIN_IDS)[number];
++
++const allBuiltinsEnabled = (): Record<string, boolean> =>
++  Object.fromEntries(MAC_ACTION_BUILTIN_IDS.map((id) => [id, true]));
++
++/**
++ * What agents may do on this Mac. Every call still waits for the user's approval; these
++ * switches only decide which tools exist. A builtin missing from `builtins` is enabled.
++ */
++export const MacActionsSettings = Schema.Struct({
++  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
++  builtins: Schema.Record(Schema.String, Schema.Boolean).pipe(
++    Schema.withDecodingDefault(Effect.succeed(allBuiltinsEnabled())),
++  ),
++  /** Names of the Shortcuts the user allows agents to list and run. */
++  shortcuts: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
++  /** Off by default: lets an agent run any AppleScript it writes, after approval. */
++  rawAppleScript: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
++});
++export type MacActionsSettings = typeof MacActionsSettings.Type;
++
++export const MacActionsSettingsPatch = Schema.Struct({
++  enabled: Schema.optionalKey(Schema.Boolean),
++  builtins: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
++  shortcuts: Schema.optionalKey(Schema.Array(Schema.String)),
++  rawAppleScript: Schema.optionalKey(Schema.Boolean),
++});
++
++export const DEFAULT_MAC_ACTIONS_SETTINGS: MacActionsSettings = Schema.decodeSync(
++  MacActionsSettings,
++)({});
+diff --git a/packages/contracts/src/settings.ts b/packages/contracts/src/settings.ts
+index df82b42..4870a7b 100644
+--- a/packages/contracts/src/settings.ts
++++ b/packages/contracts/src/settings.ts
+@@ -21,6 +21,7 @@ import {
+   TrimmedNonEmptyString,
+   TrimmedString,
+ } from "./baseSchemas.ts";
++import { MacActionsSettings, MacActionsSettingsPatch } from "./macActions.ts";
+ import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
+ import { UsageModelFilter } from "./usage.ts";
+ import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
+@@ -1558,6 +1559,11 @@ export const ServerSettings = Schema.Struct({
+ 
+   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
+   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
++
++  /** Mac actions agents can request over MCP; each call still needs the user's approval. */
++  macActions: MacActionsSettings.pipe(
++    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(MacActionsSettings)({}))),
++  ),
+ });
+ export type ServerSettings = typeof ServerSettings.Type;
+ 
+@@ -1936,6 +1942,8 @@ export const ServerSettingsPatch = Schema.Struct({
+   usageModelAliases: Schema.optionalKey(
+     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
+   ),
++  /** Merges per field; `shortcuts` replaces the whole allowlist. */
++  macActions: Schema.optionalKey(MacActionsSettingsPatch),
+ });
+ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
+ 

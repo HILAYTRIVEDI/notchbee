@@ -1,0 +1,269 @@
+import { describe, expect, test } from "bun:test";
+import type { OrchestrationV2DomainEvent, RuntimeRequestId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+
+import * as EventSink from "./EventSink.ts";
+import * as MacActionApproval from "./MacActionApproval.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+
+const threadId = ThreadId.make("thread-1");
+
+interface World {
+  /** What the projection says the request's status is. */
+  status: "pending" | "resolved" | "cancelled";
+  decision: string | undefined;
+  runningRun: string | undefined;
+  readonly written: Array<OrchestrationV2DomainEvent>;
+}
+
+const makeLayer = (world: World) => {
+  const run = { id: "run-1", rootNodeId: "node-root" };
+  const sink = {
+    write: ({ events }: { readonly events: ReadonlyArray<OrchestrationV2DomainEvent> }) =>
+      Effect.sync(() => {
+        world.written.push(...events);
+        return [];
+      }),
+  };
+  const projections = {
+    getRunningTurnContext: () =>
+      Effect.succeed(
+        world.runningRun === undefined
+          ? { run: undefined, providerThread: undefined, providerTurn: undefined }
+          : {
+              run: { ...run, id: world.runningRun },
+              providerThread: {
+                id: "provider-thread-1",
+                driver: "claudeAgent",
+                providerInstanceId: "claudeAgent",
+                providerSessionId: "provider-session-1",
+              },
+              providerTurn: { id: "provider-turn-1" },
+            },
+      ),
+    getNextTurnItemOrdinal: () => Effect.succeed(7),
+    getRuntimeRequest: (_thread: unknown, id: RuntimeRequestId) =>
+      Effect.succeed({ id, status: world.status, decision: world.decision }),
+  };
+  let counter = 0;
+  const ids = {
+    allocate: {
+      runtimeRequest: () => Effect.succeed(`request-${++counter}`),
+      event: () => Effect.succeed(`event-${++counter}`),
+    },
+    derive: {
+      approvalNode: ({ requestId }: { requestId: string }) => `node-${requestId}`,
+      approvalTurnItem: ({ requestId }: { requestId: string }) => `item-${requestId}`,
+    },
+  };
+  return MacActionApproval.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(EventSink.EventSinkV2, sink as never),
+        Layer.succeed(ProjectionStore.ProjectionStoreV2, projections as never),
+        Layer.succeed(IdAllocator.IdAllocatorV2, ids as never),
+      ),
+    ),
+  );
+};
+
+const newWorld = (): World => ({
+  status: "pending",
+  decision: undefined,
+  runningRun: "run-1",
+  written: [],
+});
+
+const withService = <A>(
+  world: World,
+  use: (service: MacActionApproval.MacActionApprovalShape) => Effect.Effect<A>,
+) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* use(yield* MacActionApproval.MacActionApprovalService);
+    }).pipe(Effect.provide(makeLayer(world))),
+  );
+
+const ask = {
+  threadId,
+  summary: "Open app: Safari",
+  detail: 'Open and bring forward the app "Safari".',
+};
+
+const requestFor = (world: World) => {
+  const event = world.written.find((candidate) => candidate.type === "runtime-request.updated");
+  if (event?.type !== "runtime-request.updated") throw new Error("no request was raised");
+  return event.payload;
+};
+
+describe("MacActionApproval", () => {
+  test("raises the card a provider approval would, readable by the notch", async () => {
+    const world = newWorld();
+    await withService(world, (service) =>
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(service.request(ask));
+        yield* Effect.sleep("50 millis");
+        const request = requestFor(world);
+        expect(request.kind).toBe("mcp-elicitation");
+        expect(request.status).toBe("pending");
+        expect(request.responseCapability).toEqual({
+          type: "live",
+          providerSessionId: "provider-session-1",
+        });
+        const item = world.written.find((event) => event.type === "turn-item.updated");
+        if (item?.type !== "turn-item.updated" || item.payload.type !== "approval_request") {
+          throw new Error("no approval item");
+        }
+        expect(item.payload.status).toBe("waiting");
+        expect(item.payload.appName).toBe("Open app: Safari");
+        expect(item.payload.reason).toContain("Safari");
+        expect(item.payload.requestKind).toBe("mcp-elicitation");
+        const node = world.written.find((event) => event.type === "node.updated");
+        if (node?.type !== "node.updated") throw new Error("no node");
+        expect(node.payload.kind).toBe("approval_request");
+        expect(node.payload.status).toBe("waiting");
+        yield* service.resolve(request.id, "accept");
+        const outcome = yield* Fiber.join(fiber);
+        expect(outcome).toEqual({ status: "approved" });
+      }),
+    );
+  });
+
+  test("waits: nothing is approved until the user answers", async () => {
+    const world = newWorld();
+    await withService(world, (service) =>
+      Effect.gen(function* () {
+        const done = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          service.request(ask).pipe(Effect.tap(() => Deferred.succeed(done, undefined))),
+        );
+        yield* Effect.sleep("300 millis");
+        expect(yield* Deferred.isDone(done)).toBe(false);
+        yield* service.resolve(requestFor(world).id, "decline");
+        expect(yield* Fiber.join(fiber)).toEqual({ status: "denied", reason: "declined" });
+      }),
+    );
+  });
+
+  test("decline and cancel deny; the accept variants approve once", async () => {
+    for (const [decision, expected] of [
+      ["decline", "denied"],
+      ["cancel", "denied"],
+      ["accept", "approved"],
+      ["acceptForSession", "approved"],
+      ["acceptAlways", "approved"],
+    ] as const) {
+      const world = newWorld();
+      const outcome = await withService(world, (service) =>
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(service.request(ask));
+          yield* Effect.sleep("30 millis");
+          yield* service.resolve(requestFor(world).id, decision);
+          return yield* Fiber.join(fiber);
+        }),
+      );
+      expect(outcome.status).toBe(expected);
+    }
+  });
+
+  test("each call raises its own card: approving one does not approve the next", async () => {
+    const world = newWorld();
+    await withService(world, (service) =>
+      Effect.gen(function* () {
+        const first = yield* Effect.forkChild(service.request(ask));
+        yield* Effect.sleep("30 millis");
+        yield* service.resolve(requestFor(world).id, "accept");
+        yield* Fiber.join(first);
+        const raised = world.written.filter(
+          (event) => event.type === "runtime-request.updated",
+        ).length;
+        const second = yield* Effect.forkChild(service.request(ask));
+        yield* Effect.sleep("30 millis");
+        expect(
+          world.written.filter((event) => event.type === "runtime-request.updated").length,
+        ).toBe(raised + 1);
+        expect(second.pollUnsafe()).toBeUndefined();
+        yield* Fiber.interrupt(second);
+      }),
+    );
+  });
+
+  test("answers to its requests are claimed, so they never reach the provider session", async () => {
+    const world = newWorld();
+    await withService(world, (service) =>
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(service.request(ask));
+        yield* Effect.sleep("30 millis");
+        const id = requestFor(world).id;
+        yield* service.resolve(id, "accept");
+        yield* Fiber.join(fiber);
+        // A late delivery of the same answer is still not the provider's.
+        expect(yield* service.resolve(id, "accept")).toBe(true);
+        expect(yield* service.resolve("some-provider-request" as RuntimeRequestId, "accept")).toBe(
+          false,
+        );
+      }),
+    );
+  });
+
+  test("a decision the projection recorded is honored without the delivery", async () => {
+    const world = newWorld();
+    const outcome = await withService(world, (service) =>
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(service.request(ask));
+        yield* Effect.sleep("30 millis");
+        world.status = "resolved";
+        world.decision = "decline";
+        return yield* Fiber.join(fiber);
+      }),
+    );
+    expect(outcome).toEqual({ status: "denied", reason: "declined" });
+  });
+
+  test("a turn that ended denies and takes the card down", async () => {
+    const world = newWorld();
+    const outcome = await withService(world, (service) =>
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(service.request(ask));
+        yield* Effect.sleep("30 millis");
+        world.runningRun = undefined;
+        return yield* Fiber.join(fiber);
+      }),
+    );
+    expect(outcome).toEqual({ status: "denied", reason: "interrupted" });
+    const last = world.written.filter((event) => event.type === "runtime-request.updated").at(-1);
+    if (last?.type !== "runtime-request.updated") throw new Error("missing");
+    expect(last.payload.status).toBe("cancelled");
+  });
+
+  test("interrupting the caller withdraws the card", async () => {
+    const world = newWorld();
+    await withService(world, (service) =>
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(service.request(ask));
+        yield* Effect.sleep("30 millis");
+        yield* Fiber.interrupt(fiber);
+        const updates = world.written.filter((event) => event.type === "runtime-request.updated");
+        const last = updates.at(-1);
+        if (last?.type !== "runtime-request.updated") throw new Error("missing");
+        expect(last.payload.status).toBe("cancelled");
+        const item = world.written.filter((event) => event.type === "turn-item.updated").at(-1);
+        if (item?.type !== "turn-item.updated") throw new Error("missing");
+        expect(item.payload.status).toBe("cancelled");
+      }),
+    );
+  });
+
+  test("with no running turn there is nobody to ask: denied, no card", async () => {
+    const world = newWorld();
+    world.runningRun = undefined;
+    const outcome = await withService(world, (service) => service.request(ask));
+    expect(outcome).toEqual({ status: "denied", reason: "no-active-turn" });
+    expect(world.written).toHaveLength(0);
+  });
+});

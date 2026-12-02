@@ -30,6 +30,8 @@
     <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Notchbee runs Mac actions you approve, such as controlling Music or reading the Finder selection.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>$(PRODUCT_NAME) records your voice when you dictate a prompt or use the push-to-talk shortcut.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
