@@ -194,6 +194,7 @@ final class NotchPanelController {
                 guard let self else { return }
                 if outsidePress.contains(NSEvent.EventTypeMask(rawValue: 1 << event.type.rawValue)) {
                     self.panel.endEditing()
+                    self.collapseOnOutsidePress()
                 }
                 self.updatePointer()
             }
@@ -487,12 +488,13 @@ final class NotchPanelController {
             exitTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(delay))
                 guard let self, !Task.isCancelled, !pointerWasInside, !choosingFolder, !menuTracking else { return }
-                appState.apply(.hoverChanged(false))
-                let state = appState.panelSnapshot
-                if state.workspaceOpen, state.voiceCommand == nil, state.voiceMode == nil,
-                   !voice.dictation.isActive, !voice.anywhere.isShowing {
-                    collapse()
+                // An open workspace stays open when the pointer leaves. Only a click outside it,
+                // the collapse chevron or Esc closes it. A hover-opened sessions panel is pinned
+                // the same way; the small hover card still closes on hover-out.
+                if appState.panelSnapshot.showsSessions, !appState.panelSnapshot.workspaceOpen {
+                    appState.apply(.selectPanelTab(.sessions))
                 }
+                appState.apply(.hoverChanged(false))
                 exitTask = nil
             }
         }
@@ -584,6 +586,19 @@ final class NotchPanelController {
             appState.apply(.hoverChanged(false))
         }
         return response == .OK ? picker.urls : []
+    }
+
+    /// A press in another app or on the desktop closes the open workspace. Presses inside the notch
+    /// never reach the global monitor, and the usage popover is our own window.
+    private func collapseOnOutsidePress() {
+        let state = appState.panelSnapshot
+        guard state.workspaceOpen, !pointerIsInside, !usagePopover.containsPointer,
+              !choosingFolder, !menuTracking,
+              state.voiceCommand == nil, state.voiceMode == nil,
+              !voice.dictation.isActive, !voice.anywhere.isShowing else { return }
+        exitTask?.cancel()
+        exitTask = nil
+        collapse()
     }
 
     private func collapse() {
