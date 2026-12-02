@@ -143,38 +143,79 @@ enum AgentStrip {
 }
 
 /// A compact row pinned under the project bar: one chip per subagent, scrolling sideways when there are many.
+/// The leading toggle folds it to a one-line count; the choice is remembered across threads and launches.
 struct AgentsStrip: View {
     let chips: [AgentChip]
     let open: (OpenSubagent) -> Void
+    @AppStorage("agentsStripCollapsed") private var collapsed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var summary: String {
+        let running = chips.filter { $0.status == .running }.count
+        let failed = chips.filter { $0.status == .failed }.count
+        let count = chips.count == 1 ? "1 agent" : "\(chips.count) agents"
+        if running > 0 { return "\(count) · \(running) running" }
+        if failed > 0 { return "\(count) · \(failed) failed" }
+        return "\(count) · all done"
+    }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Image(systemName: "person.2").font(.system(size: 10.5, weight: .medium)).foregroundStyle(T3.faint)
-                    .accessibilityHidden(true)
-                ForEach(chips) { chip in
-                    Button { open(chip.target) } label: {
-                        HStack(spacing: 5) {
-                            SubagentStatusDot(status: chip.status)
-                            Text(verbatim: chip.name)
-                                .font(.system(size: T3.caption + 0.5, weight: .medium))
-                                .foregroundStyle(T3.foreground.opacity(0.92))
-                                .lineLimit(1).truncationMode(.tail)
-                                .frame(maxWidth: 120, alignment: .leading)
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { collapsed.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(collapsed ? 0 : 90))
+                    Image(systemName: "person.2").font(.system(size: 10.5, weight: .medium))
+                    if collapsed {
+                        if chips.contains(where: { $0.status == .running }) {
+                            SubagentStatusDot(status: .running)
                         }
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .background(T3.fill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(T3.border, lineWidth: 1))
-                        .contentShape(Capsule())
+                        Text(verbatim: summary)
+                            .font(.system(size: T3.caption + 0.5, weight: .medium))
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.plain).clickableCursor()
-                    .help(chip.name)
-                    .accessibilityLabel("\(chip.name), \(chip.status.label)")
-                    .accessibilityHint("Opens this agent")
                 }
+                .foregroundStyle(T3.faint)
+                .frame(height: 24)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 2)
+            .buttonStyle(.plain).clickableCursor()
+            .help(collapsed ? "Show agents" : "Hide agents")
+            .accessibilityLabel(collapsed ? "Show agents, \(summary)" : "Hide agents")
+
+            if !collapsed {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(chips) { chip in
+                            Button { open(chip.target) } label: {
+                                HStack(spacing: 5) {
+                                    SubagentStatusDot(status: chip.status)
+                                    Text(verbatim: chip.name)
+                                        .font(.system(size: T3.caption + 0.5, weight: .medium))
+                                        .foregroundStyle(T3.foreground.opacity(0.92))
+                                        .lineLimit(1).truncationMode(.tail)
+                                        .frame(maxWidth: 120, alignment: .leading)
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(height: 24)
+                                .background(T3.fill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(T3.border, lineWidth: 1))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain).clickableCursor()
+                            .help(chip.name)
+                            .accessibilityLabel("\(chip.name), \(chip.status.label)")
+                            .accessibilityHint("Opens this agent")
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
+                .transition(.opacity)
+            }
+            Spacer(minLength: 0)
         }
         .frame(height: 26)
         .accessibilityElement(children: .contain)
