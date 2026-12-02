@@ -1935,6 +1935,10 @@ private struct HoverSessionRow: View {
         }
         .padding(.horizontal, 8)
         .background(hovering ? Color.white.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        // The whole row opens the session; the action buttons keep their own taps.
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onTapGesture(perform: open)
+        .clickableCursor()
         .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
     }
