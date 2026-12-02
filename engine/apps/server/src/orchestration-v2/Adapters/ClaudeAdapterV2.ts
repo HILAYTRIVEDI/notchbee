@@ -204,7 +204,9 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   CLAUDE_NATIVE_SUBAGENT_TOOLS,
+  getCurrentMacActionsEnabled,
   getCurrentSubagentMode,
+  macActionsInstructions,
   subagentSessionInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1426,6 +1428,7 @@ export function makeClaudeQueryOptions(input: {
   readonly deviceToolsAvailable?: boolean;
   /** The `subagents.mode` setting; `sessions` steers subagents to `delegate_task`. */
   readonly subagentMode?: SubagentMode;
+  readonly macActionsEnabled?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -1495,6 +1498,9 @@ export function makeClaudeQueryOptions(input: {
         } as ClaudeSdkSettings);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
   const subagentMode = input.subagentMode ?? getCurrentSubagentMode();
+  const macActions = macActionsInstructions(
+    input.macActionsEnabled ?? getCurrentMacActionsEnabled(),
+  );
   // Native subagents cannot take messages. They are switched off only where `delegate_task` exists.
   const subagentSessions = input.mcpServers !== undefined && subagentMode === "sessions";
   const disallowedTools = [
@@ -1561,6 +1567,7 @@ export function makeClaudeQueryOptions(input: {
             ? ""
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
               (subagentSessions ? `\n${subagentSessionInstructions(subagentMode)}\n` : "") +
+              (macActions ? `\n${macActions}\n` : "") +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               (deviceInstructions
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`

@@ -33,7 +33,10 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import { setCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  setCurrentMacActionsEnabled,
+  setCurrentSubagentMode,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -293,7 +296,10 @@ export class ServerSettingsService extends Context.Service<
  * (the MCP auth path reads it per request) keeps it current.
  */
 const publishSubagentMode = (settings: ServerSettings) =>
-  Effect.sync(() => setCurrentSubagentMode(settings.subagents.mode));
+  Effect.sync(() => {
+    setCurrentSubagentMode(settings.subagents.mode);
+    setCurrentMacActionsEnabled(settings.macActions.enabled);
+  });
 
 const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   overrides: DeepPartial<ServerSettings> = {},

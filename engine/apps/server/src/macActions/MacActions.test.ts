@@ -166,6 +166,24 @@ describe("argv", () => {
     expect(href("https://example.com/?cc=keep")).toBe("https://example.com/?cc=keep");
   });
 
+  test("Gmail compose and mailto drafts pass unchanged", () => {
+    const href = (url: string) => {
+      const plan = planBuiltin("open_url", { url });
+      if (plan.kind !== "osascript") throw new Error("expected osascript");
+      return plan.payload[0]!.value;
+    };
+    const subject = encodeURIComponent("Release checklist");
+    const body = encodeURIComponent("- Tag build\n- Update notes & changelog\n- Publish");
+    const gmail = `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}`;
+    expect(href(gmail)).toBe(gmail);
+    const mailto = `mailto:?subject=${subject}&body=${body}`;
+    expect(href(mailto)).toBe(mailto);
+    const withTo = `mailto:a@example.com?subject=${subject}&body=${body}`;
+    expect(href(withTo)).toBe(withTo);
+    const longGmail = `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${encodeURIComponent("x".repeat(7000))}`;
+    expect(href(longGmail)).toBe(longGmail);
+  });
+
   test("parameters must be non-empty strings without NUL", () => {
     expect(() => planBuiltin("open_app", { name: "" })).toThrow(MacActionInvalid);
     expect(() => planBuiltin("open_app", { name: 3 })).toThrow(MacActionInvalid);

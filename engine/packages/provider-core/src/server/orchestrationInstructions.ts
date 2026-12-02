@@ -12,6 +12,14 @@ export const setCurrentSubagentMode = (mode: SubagentMode): void => {
 };
 export const getCurrentSubagentMode = (): SubagentMode => currentSubagentMode;
 
+let currentMacActionsEnabled = true;
+
+/** The server's `macActions.enabled` setting as last read, kept current like the subagent mode. */
+export const setCurrentMacActionsEnabled = (enabled: boolean): void => {
+  currentMacActionsEnabled = enabled;
+};
+export const getCurrentMacActionsEnabled = (): boolean => currentMacActionsEnabled;
+
 /** Claude Code's native subagent tool, under both names it has shipped with. */
 export const CLAUDE_NATIVE_SUBAGENT_TOOLS: ReadonlyArray<string> = ["Task", "Agent"];
 
@@ -29,6 +37,22 @@ For a subagent, a sub agent, parallel work or "agents", call \`delegate_task\`, 
 /** The extra instruction for `mode`, or an empty string when the provider's own subagents are in use. */
 export const subagentSessionInstructions = (mode: SubagentMode): string =>
   mode === "sessions" ? T3_CODE_SUBAGENT_SESSION_INSTRUCTIONS : "";
+
+/**
+ * Tells agents the approval-gated `mac_*` tools exist, so they use them instead of calling a task
+ * impossible. Sent only when Mac actions are enabled and the engine MCP session is attached.
+ */
+export const T3_CODE_MAC_ACTIONS_INSTRUCTIONS = `## ${productName} Mac actions
+
+The \`mac_*\` tools act on the user's Mac. Each call shows the user an approval card. Use them instead of saying something is impossible, and always pass a short \`reason\`.
+- Email: \`mac_open_url\` with a Gmail compose link, \`https://mail.google.com/mail/?view=cm&fs=1&su=<subject>&body=<body>\` (URL-encoded), for Gmail users, or \`mailto:<address>?subject=...&body=...\` for the default mail app. Only subject and body survive in a mailto.
+- Keep the body reasonably short, since very long URLs can fail. For long text, also put it on the clipboard with \`mac_clipboard_set\` and say so.
+- Also: open a site or doc (\`mac_open_url\`), open an app (\`mac_open_app\`), reveal a file you made in Finder (\`mac_reveal_in_finder\`), set the clipboard for the user to paste, notify when a long task finishes (\`mac_notify\`).
+- They cannot read mail, calendars or web pages, or click inside apps.`;
+
+/** The Mac actions instruction when they are enabled, or an empty string. */
+export const macActionsInstructions = (enabled: boolean): string =>
+  enabled ? T3_CODE_MAC_ACTIONS_INSTRUCTIONS : "";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -103,6 +127,8 @@ export interface T3AcpInstructionState {
   readonly hasDeviceTools: boolean;
   /** The `subagents.mode` the instructions were built for; a change sends them again. */
   readonly subagentMode?: SubagentMode;
+  /** Whether Mac actions were enabled when the instructions were built; a change sends them again. */
+  readonly macActionsEnabled?: boolean;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -117,7 +143,8 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
-    input.previousState.subagentMode === input.state.subagentMode
+    input.previousState.subagentMode === input.state.subagentMode &&
+    input.previousState.macActionsEnabled === input.state.macActionsEnabled
   ) {
     return input.prompt;
   }
@@ -133,6 +160,9 @@ export function t3AcpPromptWithInstructions(input: {
           ...(subagentSessionInstructions(input.state.subagentMode ?? getCurrentSubagentMode())
             ? [subagentSessionInstructions(input.state.subagentMode ?? getCurrentSubagentMode())]
             : []),
+          ...(macActionsInstructions(input.state.macActionsEnabled ?? getCurrentMacActionsEnabled())
+            ? [T3_CODE_MAC_ACTIONS_INSTRUCTIONS]
+            : []),
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
@@ -142,9 +172,11 @@ export function t3AcpPromptWithInstructions(input: {
 
 const orchestrationInstructions = (hasDeviceTools: boolean) => {
   const subagents = subagentSessionInstructions(getCurrentSubagentMode());
-  const base = subagents
+  const mac = macActionsInstructions(getCurrentMacActionsEnabled());
+  const withSubagents = subagents
     ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${subagents}\n`
     : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
+  const base = mac ? `${withSubagents}\n${mac}\n` : withSubagents;
   return hasDeviceTools ? `${base}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : base;
 };
 

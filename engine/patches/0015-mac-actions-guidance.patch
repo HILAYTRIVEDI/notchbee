@@ -1,0 +1,361 @@
+diff --git a/apps/server/src/macActions/MacActions.test.ts b/apps/server/src/macActions/MacActions.test.ts
+index 9baddc4..3528e4a 100644
+--- a/apps/server/src/macActions/MacActions.test.ts
++++ b/apps/server/src/macActions/MacActions.test.ts
+@@ -166,6 +166,24 @@ describe("argv", () => {
+     expect(href("https://example.com/?cc=keep")).toBe("https://example.com/?cc=keep");
+   });
+ 
++  test("Gmail compose and mailto drafts pass unchanged", () => {
++    const href = (url: string) => {
++      const plan = planBuiltin("open_url", { url });
++      if (plan.kind !== "osascript") throw new Error("expected osascript");
++      return plan.payload[0]!.value;
++    };
++    const subject = encodeURIComponent("Release checklist");
++    const body = encodeURIComponent("- Tag build\n- Update notes & changelog\n- Publish");
++    const gmail = `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}`;
++    expect(href(gmail)).toBe(gmail);
++    const mailto = `mailto:?subject=${subject}&body=${body}`;
++    expect(href(mailto)).toBe(mailto);
++    const withTo = `mailto:a@example.com?subject=${subject}&body=${body}`;
++    expect(href(withTo)).toBe(withTo);
++    const longGmail = `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${encodeURIComponent("x".repeat(7000))}`;
++    expect(href(longGmail)).toBe(longGmail);
++  });
++
+   test("parameters must be non-empty strings without NUL", () => {
+     expect(() => planBuiltin("open_app", { name: "" })).toThrow(MacActionInvalid);
+     expect(() => planBuiltin("open_app", { name: 3 })).toThrow(MacActionInvalid);
+diff --git a/apps/server/src/mcp/toolkits/macActions/tools.ts b/apps/server/src/mcp/toolkits/macActions/tools.ts
+index fb5c727..ddcb941 100644
+--- a/apps/server/src/mcp/toolkits/macActions/tools.ts
++++ b/apps/server/src/mcp/toolkits/macActions/tools.ts
+@@ -87,7 +87,7 @@ export const MacActionsToolkit = Toolkit.make(
+   }),
+   mac("mac_open_url", {
+     title: "Open link",
+-    description: "Open an http, https or mailto link in the user's default app for it.",
++    description: "Open an http, https or mailto link in the user's default app for it. Use for email drafts via a Gmail compose link or mailto: (subject and body only), and for opening sites or docs.",
+     fields: { url: text("The link.") },
+   }),
+   mac("mac_reveal_in_finder", {
+@@ -102,7 +102,7 @@ export const MacActionsToolkit = Toolkit.make(
+   }),
+   mac("mac_clipboard_set", {
+     title: "Set clipboard",
+-    description: "Replace the user's clipboard with text.",
++    description: "Replace the user's clipboard with text. Use to hand the user long text to paste, such as an email body that is too long for a link.",
+     fields: { text: text("The text to put on the clipboard.") },
+     destructive: true,
+   }),
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+index b0f572f..9e31652 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -204,7 +204,9 @@ import {
+   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+   CLAUDE_NATIVE_SUBAGENT_TOOLS,
++  getCurrentMacActionsEnabled,
+   getCurrentSubagentMode,
++  macActionsInstructions,
+   subagentSessionInstructions,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
+ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+@@ -1426,6 +1428,7 @@ export function makeClaudeQueryOptions(input: {
+   readonly deviceToolsAvailable?: boolean;
+   /** The `subagents.mode` setting; `sessions` steers subagents to `delegate_task`. */
+   readonly subagentMode?: SubagentMode;
++  readonly macActionsEnabled?: boolean;
+   readonly tools?: ClaudeAgentSdkQueryTools;
+   readonly allowedTools?: ReadonlyArray<string>;
+   readonly disallowedTools?: ReadonlyArray<string>;
+@@ -1495,6 +1498,9 @@ export function makeClaudeQueryOptions(input: {
+         } as ClaudeSdkSettings);
+   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+   const subagentMode = input.subagentMode ?? getCurrentSubagentMode();
++  const macActions = macActionsInstructions(
++    input.macActionsEnabled ?? getCurrentMacActionsEnabled(),
++  );
+   // Native subagents cannot take messages. They are switched off only where `delegate_task` exists.
+   const subagentSessions = input.mcpServers !== undefined && subagentMode === "sessions";
+   const disallowedTools = [
+@@ -1561,6 +1567,7 @@ export function makeClaudeQueryOptions(input: {
+             ? ""
+             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+               (subagentSessions ? `\n${subagentSessionInstructions(subagentMode)}\n` : "") +
++              (macActions ? `\n${macActions}\n` : "") +
+               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+               (deviceInstructions
+                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+diff --git a/apps/server/src/provider/CodexDeveloperInstructions.ts b/apps/server/src/provider/CodexDeveloperInstructions.ts
+index 1dd6068..9046893 100644
+--- a/apps/server/src/provider/CodexDeveloperInstructions.ts
++++ b/apps/server/src/provider/CodexDeveloperInstructions.ts
+@@ -6,7 +6,9 @@ import {
+   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+   T3_CODE_ORCHESTRATION_SECTIONS,
++  getCurrentMacActionsEnabled,
+   getCurrentSubagentMode,
++  macActionsInstructions,
+   subagentSessionInstructions,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
+ 
+@@ -45,9 +47,11 @@ export function buildCodexAdditionalContext(
+   runtime: CodexRuntimeInfo,
+   toolsAvailable: boolean | T3CodeToolAvailability = true,
+   subagentMode: SubagentMode = getCurrentSubagentMode(),
++  macActionsEnabled: boolean = getCurrentMacActionsEnabled(),
+ ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+   const tools = toolInstructions(toolsAvailable);
+   const subagents = subagentSessionInstructions(subagentMode);
++  const macActions = macActionsInstructions(macActionsEnabled);
+   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
+   return {
+     ...Object.fromEntries(
+@@ -61,6 +65,9 @@ export function buildCodexAdditionalContext(
+       value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
+     },
+     ...(subagents ? { t3_code_subagents: { kind: "application" as const, value: subagents } } : {}),
++    ...(macActions
++      ? { t3_code_mac_actions: { kind: "application" as const, value: macActions } }
++      : {}),
+     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
+   };
+ }
+diff --git a/apps/server/src/serverSettings.ts b/apps/server/src/serverSettings.ts
+index 3f84519..08e7832 100644
+--- a/apps/server/src/serverSettings.ts
++++ b/apps/server/src/serverSettings.ts
+@@ -33,7 +33,10 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+ import * as Exit from "effect/Exit";
+ import * as FileSystem from "effect/FileSystem";
+ import * as Layer from "effect/Layer";
+-import { setCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
++import {
++  setCurrentMacActionsEnabled,
++  setCurrentSubagentMode,
++} from "@t3tools/provider-core/server/orchestrationInstructions";
+ import * as Option from "effect/Option";
+ import * as Path from "effect/Path";
+ import * as PubSub from "effect/PubSub";
+@@ -293,7 +296,10 @@ export class ServerSettingsService extends Context.Service<
+  * (the MCP auth path reads it per request) keeps it current.
+  */
+ const publishSubagentMode = (settings: ServerSettings) =>
+-  Effect.sync(() => setCurrentSubagentMode(settings.subagents.mode));
++  Effect.sync(() => {
++    setCurrentSubagentMode(settings.subagents.mode);
++    setCurrentMacActionsEnabled(settings.macActions.enabled);
++  });
+ 
+ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
+   overrides: DeepPartial<ServerSettings> = {},
+diff --git a/apps/server/src/subagents/macActionsGuidance.test.ts b/apps/server/src/subagents/macActionsGuidance.test.ts
+new file mode 100644
+index 0000000..30c05a0
+--- /dev/null
++++ b/apps/server/src/subagents/macActionsGuidance.test.ts
+@@ -0,0 +1,96 @@
++import { afterEach, describe, expect, test } from "bun:test";
++import { fileURLToPath } from "node:url";
++import { setEngineNativeDirectory } from "@t3tools/shared/engineNative";
++import {
++  setCurrentMacActionsEnabled,
++  t3AcpPromptWithInstructions,
++  t3OrchestrationPrompt,
++  t3OrchestrationSystemPrompt,
++} from "@t3tools/provider-core/server/orchestrationInstructions";
++
++setEngineNativeDirectory(fileURLToPath(new URL("../..", import.meta.url)));
++const { makeClaudeQueryOptions } = await import("../orchestration-v2/Adapters/ClaudeAdapterV2.ts");
++const { buildCodexAdditionalContext } = await import("../provider/CodexDeveloperInstructions.ts");
++
++afterEach(() => setCurrentMacActionsEnabled(true));
++
++const MARKER = "The `mac_*` tools act on the user's Mac";
++
++const claudeOptions = (extra: Record<string, unknown>) =>
++  makeClaudeQueryOptions({
++    modelSelection: { instanceId: "claude", model: "claude-sonnet-4-5" } as never,
++    nativeThreadId: "00000000-0000-4000-8000-000000000000",
++    resume: false,
++    cwd: null,
++    ...extra,
++  });
++const mcpServers = { "t3-code": { type: "http", url: "http://127.0.0.1:1/mcp" } } as never;
++
++describe("Mac actions guidance", () => {
++  test("system-prompt providers: only when enabled and MCP attached", () => {
++    expect(t3OrchestrationSystemPrompt(true, false)).toContain(MARKER);
++    expect(t3OrchestrationSystemPrompt(true, false)).toContain("mail.google.com");
++    setCurrentMacActionsEnabled(false);
++    expect(t3OrchestrationSystemPrompt(true, false)).not.toContain(MARKER);
++    setCurrentMacActionsEnabled(true);
++    expect(t3OrchestrationSystemPrompt(false, false)).toBeUndefined();
++  });
++
++  test("Cursor prompt prefix", () => {
++    const input = {
++      prompt: "hi",
++      hasT3Mcp: true,
++      hasDeviceTools: false,
++      orchestrationDelivered: false,
++      deviceInstructionsDelivered: false,
++    };
++    expect(t3OrchestrationPrompt(input)).toContain(MARKER);
++    expect(t3OrchestrationPrompt({ ...input, hasT3Mcp: false })).toBe("hi");
++    setCurrentMacActionsEnabled(false);
++    expect(t3OrchestrationPrompt(input)).not.toContain(MARKER);
++  });
++
++  test("ACP: gated on both, and a change sends it again", () => {
++    const state = { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false } as const;
++    expect(
++      t3AcpPromptWithInstructions({ prompt: "go", state: { ...state, macActionsEnabled: true } }),
++    ).toContain(MARKER);
++    expect(
++      t3AcpPromptWithInstructions({ prompt: "go", state: { ...state, macActionsEnabled: false } }),
++    ).not.toContain(MARKER);
++    expect(
++      t3AcpPromptWithInstructions({
++        prompt: "go",
++        state: { ...state, hasT3Mcp: false, macActionsEnabled: true },
++      }),
++    ).not.toContain(MARKER);
++    const again = t3AcpPromptWithInstructions({
++      prompt: "go",
++      state: { ...state, macActionsEnabled: true },
++      previousState: { ...state, macActionsEnabled: false },
++    });
++    expect(again).toContain(MARKER);
++  });
++
++  test("Codex: its own context entry only when enabled", () => {
++    const runtime = { model: "gpt-5" };
++    expect(
++      buildCodexAdditionalContext(runtime, true, "sessions", true).t3_code_mac_actions?.value,
++    ).toContain(MARKER);
++    expect(
++      buildCodexAdditionalContext(runtime, true, "sessions", false).t3_code_mac_actions,
++    ).toBeUndefined();
++  });
++
++  test("Claude: only when enabled and MCP attached", () => {
++    expect(
++      JSON.stringify(claudeOptions({ mcpServers, macActionsEnabled: true }).systemPrompt),
++    ).toContain(MARKER);
++    expect(
++      JSON.stringify(claudeOptions({ mcpServers, macActionsEnabled: false }).systemPrompt),
++    ).not.toContain(MARKER);
++    expect(
++      JSON.stringify(claudeOptions({ macActionsEnabled: true }).systemPrompt),
++    ).not.toContain(MARKER);
++  });
++});
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index d0ca432..42ff64b 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -113,6 +113,7 @@ import {
+ } from "./sessionConfig.ts";
+ import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+ import {
++  getCurrentMacActionsEnabled,
+   getCurrentSubagentMode,
+   t3AcpPromptWithInstructions,
+   type T3AcpInstructionState,
+@@ -7917,6 +7918,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             hasT3Mcp: mcpSession !== undefined,
+             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
+             subagentMode: getCurrentSubagentMode(),
++            macActionsEnabled: getCurrentMacActionsEnabled(),
+           } satisfies T3AcpInstructionState;
+           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
+           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
+diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
+index e4c5959..449b845 100644
+--- a/packages/provider-core/src/server/orchestrationInstructions.ts
++++ b/packages/provider-core/src/server/orchestrationInstructions.ts
+@@ -12,6 +12,14 @@ export const setCurrentSubagentMode = (mode: SubagentMode): void => {
+ };
+ export const getCurrentSubagentMode = (): SubagentMode => currentSubagentMode;
+ 
++let currentMacActionsEnabled = true;
++
++/** The server's `macActions.enabled` setting as last read, kept current like the subagent mode. */
++export const setCurrentMacActionsEnabled = (enabled: boolean): void => {
++  currentMacActionsEnabled = enabled;
++};
++export const getCurrentMacActionsEnabled = (): boolean => currentMacActionsEnabled;
++
+ /** Claude Code's native subagent tool, under both names it has shipped with. */
+ export const CLAUDE_NATIVE_SUBAGENT_TOOLS: ReadonlyArray<string> = ["Task", "Agent"];
+ 
+@@ -30,6 +38,22 @@ For a subagent, a sub agent, parallel work or "agents", call \`delegate_task\`,
+ export const subagentSessionInstructions = (mode: SubagentMode): string =>
+   mode === "sessions" ? T3_CODE_SUBAGENT_SESSION_INSTRUCTIONS : "";
+ 
++/**
++ * Tells agents the approval-gated `mac_*` tools exist, so they use them instead of calling a task
++ * impossible. Sent only when Mac actions are enabled and the engine MCP session is attached.
++ */
++export const T3_CODE_MAC_ACTIONS_INSTRUCTIONS = `## ${productName} Mac actions
++
++The \`mac_*\` tools act on the user's Mac. Each call shows the user an approval card. Use them instead of saying something is impossible, and always pass a short \`reason\`.
++- Email: \`mac_open_url\` with a Gmail compose link, \`https://mail.google.com/mail/?view=cm&fs=1&su=<subject>&body=<body>\` (URL-encoded), for Gmail users, or \`mailto:<address>?subject=...&body=...\` for the default mail app. Only subject and body survive in a mailto.
++- Keep the body reasonably short, since very long URLs can fail. For long text, also put it on the clipboard with \`mac_clipboard_set\` and say so.
++- Also: open a site or doc (\`mac_open_url\`), open an app (\`mac_open_app\`), reveal a file you made in Finder (\`mac_reveal_in_finder\`), set the clipboard for the user to paste, notify when a long task finishes (\`mac_notify\`).
++- They cannot read mail, calendars or web pages, or click inside apps.`;
++
++/** The Mac actions instruction when they are enabled, or an empty string. */
++export const macActionsInstructions = (enabled: boolean): string =>
++  enabled ? T3_CODE_MAC_ACTIONS_INSTRUCTIONS : "";
++
+ // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
+ export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
+   `## ${productName} orchestration
+@@ -103,6 +127,8 @@ export interface T3AcpInstructionState {
+   readonly hasDeviceTools: boolean;
+   /** The `subagents.mode` the instructions were built for; a change sends them again. */
+   readonly subagentMode?: SubagentMode;
++  /** Whether Mac actions were enabled when the instructions were built; a change sends them again. */
++  readonly macActionsEnabled?: boolean;
+ }
+ 
+ /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
+@@ -117,7 +143,8 @@ export function t3AcpPromptWithInstructions(input: {
+     input.previousState?.interactionMode === input.state.interactionMode &&
+     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
+     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
+-    input.previousState.subagentMode === input.state.subagentMode
++    input.previousState.subagentMode === input.state.subagentMode &&
++    input.previousState.macActionsEnabled === input.state.macActionsEnabled
+   ) {
+     return input.prompt;
+   }
+@@ -133,6 +160,9 @@ export function t3AcpPromptWithInstructions(input: {
+           ...(subagentSessionInstructions(input.state.subagentMode ?? getCurrentSubagentMode())
+             ? [subagentSessionInstructions(input.state.subagentMode ?? getCurrentSubagentMode())]
+             : []),
++          ...(macActionsInstructions(input.state.macActionsEnabled ?? getCurrentMacActionsEnabled())
++            ? [T3_CODE_MAC_ACTIONS_INSTRUCTIONS]
++            : []),
+           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+         ]
+       : []),
+@@ -142,9 +172,11 @@ export function t3AcpPromptWithInstructions(input: {
+ 
+ const orchestrationInstructions = (hasDeviceTools: boolean) => {
+   const subagents = subagentSessionInstructions(getCurrentSubagentMode());
+-  const base = subagents
++  const mac = macActionsInstructions(getCurrentMacActionsEnabled());
++  const withSubagents = subagents
+     ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${subagents}\n`
+     : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
++  const base = mac ? `${withSubagents}\n${mac}\n` : withSubagents;
+   return hasDeviceTools ? `${base}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : base;
+ };
+ 

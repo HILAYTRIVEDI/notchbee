@@ -87,7 +87,7 @@ export const MacActionsToolkit = Toolkit.make(
   }),
   mac("mac_open_url", {
     title: "Open link",
-    description: "Open an http, https or mailto link in the user's default app for it.",
+    description: "Open an http, https or mailto link in the user's default app for it. Use for email drafts via a Gmail compose link or mailto: (subject and body only), and for opening sites or docs.",
     fields: { url: text("The link.") },
   }),
   mac("mac_reveal_in_finder", {
@@ -102,7 +102,7 @@ export const MacActionsToolkit = Toolkit.make(
   }),
   mac("mac_clipboard_set", {
     title: "Set clipboard",
-    description: "Replace the user's clipboard with text.",
+    description: "Replace the user's clipboard with text. Use to hand the user long text to paste, such as an email body that is too long for a link.",
     fields: { text: text("The text to put on the clipboard.") },
     destructive: true,
   }),
