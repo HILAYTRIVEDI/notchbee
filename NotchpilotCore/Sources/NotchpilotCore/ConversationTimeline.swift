@@ -179,7 +179,8 @@ public enum ConversationTimeline {
 
     /// Builds rows for `entries[start...]`. `starts` holds the entry index each row begins at, so a caller can
     /// resume from the row containing a changed entry.
-    static func build(_ entries: [ConversationEntry], from start: Int, latestTodo: String?)
+    static func build(_ entries: [ConversationEntry], from start: Int, latestTodo: String?,
+                      hiding replacedNative: Set<String> = [])
         -> (rows: [TimelineRow], starts: [Int]) {
         var rows: [TimelineRow] = []
         var starts: [Int] = []
@@ -219,6 +220,9 @@ public enum ConversationTimeline {
                 if pending.isEmpty { pendingStart = index }
                 pending.append(entry)
             case .subagent:
+                // A native subagent that was promoted shows as its twin, never twice.
+                if let info = entry.detail?.subagent, info.isProviderNative,
+                   info.childThreadId.map(replacedNative.contains) == true { continue }
                 flushWork()
                 // Only consecutive subagents from one turn share a row.
                 if let last = subagents.last, last.detail?.subagent?.turnID != entry.detail?.subagent?.turnID {

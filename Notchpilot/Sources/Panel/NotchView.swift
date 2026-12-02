@@ -131,7 +131,24 @@ struct NotchView: View {
             }
     }
     private var isThread: Bool { snapshot.panelTab == .thread && !voiceVisible }
-    private var session: SessionSummary? { snapshot.sessions.first { $0.id == snapshot.openThreadID } }
+    /// The open thread as a session: a listed one, or the open subagent, which is a full session of its own.
+    private var session: SessionSummary? {
+        snapshot.sessions.first { $0.id == snapshot.openThreadID } ?? openSubagentSession
+    }
+    private var isSubagentSession: Bool { snapshot.openSubagent != nil && session?.id == snapshot.openSubagent?.info.childThreadId }
+
+    /// The open subagent's own thread as its parent knows it. Until the shell has it, a stand-in built from
+    /// the timeline's item still gives the composer something to send to.
+    private var openSubagentSession: SessionSummary? {
+        guard let open = snapshot.openSubagent, let id = open.info.childThreadId else { return nil }
+        if let child = snapshot.sessions.first(where: { $0.id == open.parentThreadID })?.subagents.first(where: { $0.id == id }) {
+            return child
+        }
+        var stand = SessionSummary(id: id, title: open.name(in: snapshot.sessions), providerInstanceId: open.info.providerInstanceId,
+                                   status: open.info.status == .running ? .running : .idle)
+        stand.parentSessionID = open.parentThreadID
+        return stand
+    }
     private var visibleThreadID: String? { isThread && layer == .workspace ? snapshot.openThreadID : nil }
     private var providers: [ThreadProvider] { catalogProjectID == projectID ? catalog?.providers ?? [] : [] }
     private var provider: ThreadProvider? { providers.first { $0.id == providerID } }
@@ -657,8 +674,8 @@ struct NotchView: View {
                 header
                 if !voiceVisible {
                     if snapshot.panelTab == .sessions { sessionSearch.padding(.top, 8) }
-                    if isThread, let session { threadHeader(session).padding(.top, 8) }
-                    else if isThread, let subagent = snapshot.openSubagent { subagentHeader(subagent).padding(.top, 8) }
+                    if isThread, let subagent = snapshot.openSubagent { subagentBack(subagent).padding(.top, 8) }
+                    if isThread, let session { threadHeader(session).padding(.top, isSubagentSession ? 4 : 8) }
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chromeHeight = $0 }
@@ -759,9 +776,6 @@ struct NotchView: View {
                     .scrollBounceBehavior(.basedOnSize)
                     .frame(height: min(approvalHeight, layout.maxContentHeight * (userInputs.isEmpty ? 0.24 : 0.6)))
                     .padding(.bottom, 5)
-                }
-                if let subagent = snapshot.openSubagent, session == nil {
-                    subagentFooter(subagent)
                 }
                 if let session, !session.isArchived, managing == nil {
                     let draft = Binding(get: { drafts[session.id, default: ""] }, set: { drafts[session.id] = $0 })
@@ -947,7 +961,7 @@ struct NotchView: View {
                     Button("Stop", systemImage: "stop.fill") { mutate(session.id, .stop) }
                         .disabled(!connected || busy)
                 }
-                threadResolveButton(session)
+                if !isSubagentSession { threadResolveButton(session) }
                 threadMenu(session)
             }
             .padding(.horizontal, 10)
@@ -1035,74 +1049,26 @@ struct NotchView: View {
         Dictionary((session?.subagents ?? []).map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
     }
 
-    private func subagentHeader(_ subagent: OpenSubagent) -> some View {
-        let info = subagent.info
-        return VStack(alignment: .leading, spacing: 8) {
-            Button {
-                state.apply(.openThread(subagent.parentThreadID))
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
-                    Text(verbatim: subagent.parentTitle).font(.system(size: T3.small + 0.5, weight: .medium)).lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(T3.muted)
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .hoverPlate(radius: 6)
-            }
-            .buttonStyle(.plain).clickableCursor()
-            .help("Back to \(subagent.parentTitle)")
-            .accessibilityLabel("Back to \(subagent.parentTitle)")
-
-            HStack(alignment: .top, spacing: 8) {
-                ProviderBadge(driver: info.driver.isEmpty ? ProviderBrand.driver(instanceID: info.providerInstanceId) : info.driver, size: 26)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: subagent.name(in: snapshot.sessions))
-                        .font(.system(size: 14, weight: .semibold)).lineLimit(2)
-                    HStack(spacing: 6) {
-                        SubagentStatusDot(status: info.status)
-                        Text(info.status.label)
-                        Text("·").foregroundStyle(T3.faint)
-                        Text(info.isReadOnly ? "Subagent · read-only" : "Subagent")
-                    }
-                    .font(.system(size: T3.caption + 0.5)).foregroundStyle(T3.muted)
-                }
+    private func subagentBack(_ subagent: OpenSubagent) -> some View {
+        Button {
+            state.apply(.openThread(subagent.parentThreadID))
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                Text(verbatim: "Subagent of \(subagent.parentTitle)")
+                    .font(.system(size: T3.small + 0.5, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(T3.fill, in: RoundedRectangle(cornerRadius: 10))
-        }
-    }
-
-    @ViewBuilder
-    private func subagentFooter(_ subagent: OpenSubagent) -> some View {
-        let info = subagent.info
-        if info.isReadOnly {
-            HStack(spacing: 6) {
-                Image(systemName: "lock").font(.system(size: 10.5))
-                Text("Subagent · read-only").font(.system(size: T3.small))
-            }
             .foregroundStyle(T3.muted)
-            .frame(maxWidth: .infinity, minHeight: 34)
-            .background(T3.fill, in: RoundedRectangle(cornerRadius: 10))
-            .padding(.top, 4)
-            .accessibilityElement(children: .combine)
-        } else if let id = info.childThreadId {
-            let draft = Binding(get: { drafts[id, default: ""] }, set: { drafts[id] = $0 })
-            let files = Binding(get: { replyAttachments[id, default: []] }, set: { replyAttachments[id] = $0 })
-            PromptComposer(text: draft, placeholder: "Reply to this subagent…", enabled: connected,
-                           busy: busy, button: "Send", voice: voice, focusRequest: nil, commands: [],
-                           stop: nil, attachments: files, supportsUploads: backend()?.supportsAttachmentUploads == true,
-                           fileLimit: backend()?.fileAttachmentLimit, chooseFiles: chooseFiles) {
-                send(id)
-            }
-            .id(id)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .hoverPlate(radius: 6)
         }
+        .buttonStyle(.plain).clickableCursor()
+        .help("Back to \(subagent.parentTitle)")
+        .accessibilityLabel("Back to \(subagent.parentTitle)")
     }
 
     @ViewBuilder
@@ -1212,12 +1178,15 @@ struct NotchView: View {
                 managing = .rename
             }
             .disabled(!connected || busy)
-            if session.isArchived {
-                Button("Unarchive") { mutate(session.id, .unarchive) }.disabled(!connected || busy)
-            } else {
-                Button("Archive") { mutate(session.id, .archive) }.disabled(!connected || busy)
+            // A subagent belongs to its parent: it is renamed here, and archived or deleted with the parent.
+            if !isSubagentSession {
+                if session.isArchived {
+                    Button("Unarchive") { mutate(session.id, .unarchive) }.disabled(!connected || busy)
+                } else {
+                    Button("Archive") { mutate(session.id, .archive) }.disabled(!connected || busy)
+                }
+                Button("Delete…", role: .destructive) { managing = .delete }.disabled(!connected || busy)
             }
-            Button("Delete…", role: .destructive) { managing = .delete }.disabled(!connected || busy)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
@@ -1558,8 +1527,7 @@ struct NotchView: View {
     private func send(_ id: String) {
         let text = drafts[id, default: ""]
         let attachments = replyAttachments[id, default: []]
-        let isOpenSubagent = session == nil && snapshot.openSubagent.map { !$0.info.isReadOnly && $0.info.childThreadId == id } == true
-        guard isOpenSubagent || (session?.id == id && session?.isArchived == false),
+        guard session?.id == id, session?.isArchived == false,
               !text.trimmed.isEmpty || !attachments.isEmpty else { return }
         perform { backend in
             try await backend.sendPrompt(sessionId: id, text: text, attachments: attachments)

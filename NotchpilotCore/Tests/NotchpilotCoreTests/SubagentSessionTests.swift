@@ -108,7 +108,7 @@ struct SubagentSessionTests {
         #expect(parent.subagents.allSatisfy { $0.parentSessionID == Self.parentID })
     }
 
-    @Test func providerNativeChildrenAreFlaggedReadOnly() throws {
+    @Test func providerNativeChildrenAreFlaggedNativeButTakeMessages() throws {
         var projection = T3Client.Projection()
         let events = projection.apply(.shellSnapshot(try Self.snapshot([
             Self.shell(Self.parentID, title: "Top"),
@@ -117,7 +117,10 @@ struct SubagentSessionTests {
         let parent = try #require(Self.resynced(events).first)
         #expect(parent.subagents.first?.isProviderNative == true)
         let open = OpenSubagent(child: try #require(parent.subagents.first), parent: parent)
-        #expect(open.info.isReadOnly && open.info.childThreadId == "n1")
+        #expect(open.info.isProviderNative && open.info.childThreadId == "n1")
+        // Promotion makes the open view the app-owned twin of the same agent.
+        #expect(open.promoted.info.origin == "app_owned" && !open.promoted.info.isProviderNative)
+        #expect(open.promoted.info.childThreadId == "promoted:n1" && open.promoted.parentThreadID == Self.parentID)
     }
 
     // MARK: Naming
@@ -191,7 +194,7 @@ struct SubagentSessionTests {
         var state = reduce(state: StateSnapshot(), event: .sessionsResynced([parent]))
         state = reduce(state: state, event: .openSubagent(OpenSubagent(child: child, parent: parent)))
         let open = try #require(state.openSubagent)
-        #expect(state.openThreadID == "c1" && open.parentThreadID == Self.parentID && !open.info.isReadOnly)
+        #expect(state.openThreadID == "c1" && open.parentThreadID == Self.parentID && !open.info.isProviderNative)
         #expect(open.name(in: state.sessions) == "Surat weather")
 
         // The composer sends to the open thread, and the request carries the child's id.
@@ -204,5 +207,101 @@ struct SubagentSessionTests {
         // Back returns to the parent.
         state = reduce(state: state, event: .openThread(Self.parentID))
         #expect(state.openThreadID == Self.parentID && state.openSubagent == nil)
+    }
+
+    // MARK: Promotion of provider-native children
+
+    private static func nativeFixture() throws -> T3Client.Projection {
+        var projection = T3Client.Projection()
+        _ = projection.apply(.shellSnapshot(try snapshot([
+            shell(parentID, title: "Top"),
+            shell("n1", title: "/root/surat_weather", parent: parentID, creationSource: "provider"),
+            shell("n2", title: "/root/rajkot", parent: parentID, creationSource: "provider"),
+        ]), enrichment: false))
+        return projection
+    }
+
+    @Test func aMessageToANativeChildGoesToItSoTheEnginePromotesIt() throws {
+        let projection = try Self.nativeFixture()
+        #expect(projection.messageTarget(for: "n1") == "n1")
+        #expect(projection.messageTarget(for: "not-a-thread") == "not-a-thread")
+    }
+
+    @Test func onceTheTwinExistsMessagesGoToItAndItReplacesTheNativeChild() throws {
+        var projection = try Self.nativeFixture()
+        let twin = try JSONDecoder().decode(
+            T3Client.ThreadShell.self,
+            from: Data(Self.shell("promoted:n1", title: "Surat weather", parent: Self.parentID, status: "running").utf8))
+        let updates = projection.apply(.threadUpdated(twin, archived: false, sequence: 2))
+
+        #expect(projection.messageTarget(for: "n1") == "promoted:n1")
+        // Idempotent: asking again, or for the twin itself, never creates a second one.
+        #expect(projection.messageTarget(for: "n1") == projection.messageTarget(for: "n1"))
+        #expect(projection.messageTarget(for: "promoted:n1") == "promoted:n1")
+        #expect(projection.messageTarget(for: "n2") == "n2")
+
+        let parent = try #require(updates.compactMap { event -> SessionSummary? in
+            if case .sessionUpdated(let session) = event, session.id == Self.parentID { session } else { nil }
+        }.last)
+        // One entry for the agent: the twin, not the native thread; the other native child stays.
+        #expect(Set(parent.subagents.map(\.id)) == ["promoted:n1", "n2"])
+        #expect(parent.subagents.first { $0.id == "promoted:n1" }?.isProviderNative == false)
+        #expect(parent.agentsLabel == "2 agents")
+    }
+
+    @Test func theOpenNativeChildMovesToItsTwinOnceThePromotionLands() throws {
+        var projection = try Self.nativeFixture()
+        var events = projection.apply(.shellSnapshot(try Self.snapshot([
+            Self.shell(Self.parentID, title: "Top"),
+            Self.shell("n1", title: "/root/surat_weather", parent: Self.parentID, creationSource: "provider"),
+        ]), enrichment: false))
+        let before = try #require(Self.resynced(events).first)
+        var state = reduce(state: StateSnapshot(), event: .sessionsResynced([before]))
+        state = reduce(state: state, event: .openSubagent(OpenSubagent(child: try #require(before.subagents.first), parent: before)))
+        #expect(state.openThreadID == "n1")
+
+        let twin = try JSONDecoder().decode(
+            T3Client.ThreadShell.self,
+            from: Data(Self.shell("promoted:n1", title: "Surat weather", parent: Self.parentID, status: "running").utf8))
+        events = projection.apply(.threadUpdated(twin, archived: false, sequence: 3))
+        for event in events { state = reduce(state: state, event: event) }
+        #expect(state.openThreadID == "promoted:n1")
+        #expect(state.openSubagent?.info.origin == "app_owned" && state.openSubagent?.parentThreadID == Self.parentID)
+    }
+
+    @Test func aPromotedTwinReplacesTheNativeRowInTheParentsTimeline() throws {
+        func entry(_ id: String, origin: String, child: String, at second: Int) throws -> ConversationEntry {
+            let json = """
+            {"type":"subagent","id":"i-\(id)","subagentId":"s-\(id)","origin":"\(origin)","driver":"codex",
+             "providerInstanceId":"codex","childThreadId":"\(child)","prompt":"","title":"/root/\(id)","result":null,
+             "runId":"run-1","status":"completed","startedAt":"2026-11-19T17:14:\(String(format: "%02d", second)).000Z",
+             "updatedAt":"2026-11-19T17:14:\(String(format: "%02d", second)).000Z","completedAt":null}
+            """
+            return try #require(try JSONDecoder().decode(T3Client.TurnItem.self, from: Data(json.utf8)).entry)
+        }
+        var conversation = ThreadConversation([
+            try entry("a", origin: "provider_native", child: "n1", at: 1),
+            try entry("b", origin: "provider_native", child: "n2", at: 2),
+        ])
+        func rows() -> [Int] {
+            conversation.timelineRows.compactMap { row in if case .subagents(let group) = row { group.items.count } else { nil } }
+        }
+        #expect(rows() == [2])
+
+        // The twin lands after the native row: a partial rebuild would miss the row above it.
+        conversation.upsert(try entry("c", origin: "app_owned", child: "promoted:n1", at: 3))
+        #expect(rows() == [2])
+        let children = conversation.subagents.compactMap(\.childThreadId)
+        #expect(Set(children) == ["n2", "promoted:n1"])
+        // Starting from the full entries gives the same rows.
+        #expect(ThreadConversation(conversation.entries).subagents.compactMap(\.childThreadId) == children)
+    }
+
+    @Test func theContextBlockOfAPromotedSessionNeverShowsAsWhatTheUserTyped() {
+        let raw = "<subagent_context>\nYou are \"Surat weather\".\n</subagent_context>\n\nand Rajkot?"
+        #expect(PromotedSubagent.strippingContext(from: raw) == "and Rajkot?")
+        #expect(PromotedSubagent.strippingContext(from: "plain message") == "plain message")
+        #expect(PromotedSubagent.nativeThreadID(of: "promoted:n1") == "n1")
+        #expect(PromotedSubagent.nativeThreadID(of: "n1") == nil)
     }
 }

@@ -78,7 +78,7 @@ import type {
   ProviderTurnId,
   ProviderInstanceId,
   RuntimeMode,
-  type SubagentMode,
+  SubagentMode,
   ThreadId,
 } from "@t3tools/contracts";
 import { getCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -1395,12 +1395,45 @@ export const CODEX_THREAD_CONFIG = {
 } as const;
 
 /**
- * In `sessions` mode Codex's own subagent tools (`spawn_agent` and friends) are switched off for
- * the thread, so parallel work goes through `delegate_task`. Both generations of the flag are
- * set; a Codex that does not know one ignores it.
+ * The first Codex release `features.multi_agent_v2.disable_native_tools` is known to remove the
+ * spawn tools on. From 0.169 a model's catalog entry can pin multi-agent v2 on, and then neither
+ * `features.multi_agent` nor a boolean `features.multi_agent_v2` has any effect: the agent still
+ * has `spawn_agent`. Older releases only know the boolean, and reject a table in its place.
  */
-export const codexSubagentConfig = (mode: SubagentMode): Readonly<Record<string, boolean>> =>
-  mode === "sessions" ? { "features.multi_agent": false, "features.multi_agent_v2": false } : {};
+const CODEX_MULTI_AGENT_V2_TABLE_SINCE = [0, 169, 0] as const;
+
+/** The version of the Codex app-server last initialized, for config that depends on it. */
+let codexAppServerVersion: string | null = null;
+
+export const setCodexAppServerVersion = (version: string | null | undefined) => {
+  codexAppServerVersion = version ?? null;
+};
+
+export function codexSupportsMultiAgentV2Table(version: string | null | undefined): boolean {
+  const parts = /^(\d+)\.(\d+)\.(\d+)/u.exec(version ?? "")?.slice(1).map(Number);
+  if (parts === undefined || parts.length !== 3) return false;
+  for (const [index, since] of CODEX_MULTI_AGENT_V2_TABLE_SINCE.entries()) {
+    const part = parts[index] ?? 0;
+    if (part !== since) return part > since;
+  }
+  return true;
+}
+
+/**
+ * In `sessions` mode Codex's own subagent tools (`spawn_agent` and friends) are switched off for
+ * the thread, so parallel work goes through `delegate_task`. A Codex that does not know a key
+ * ignores it. With a version that supports it, the v2 table replaces the v2 boolean (the two
+ * cannot both be set), because only the table removes the tools there.
+ */
+export const codexSubagentConfig = (
+  mode: SubagentMode,
+  version: string | null | undefined = codexAppServerVersion,
+): Readonly<Record<string, boolean>> =>
+  mode !== "sessions"
+    ? {}
+    : codexSupportsMultiAgentV2Table(version)
+      ? { "features.multi_agent": false, "features.multi_agent_v2.disable_native_tools": true }
+      : { "features.multi_agent": false, "features.multi_agent_v2": false };
 
 // T3 waits can block for an hour; keep Codex's MCP timeout above that.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
@@ -1744,6 +1777,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               );
             const version = userAgent && /\/(\S+)/u.exec(userAgent)?.[1];
+            if (version) setCodexAppServerVersion(version);
             const advisory =
               version && adapterOptions.compatibility
                 ? yield* adapterOptions.compatibility(version)

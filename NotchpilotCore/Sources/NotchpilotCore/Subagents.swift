@@ -66,8 +66,9 @@ public struct SubagentInfo: Equatable, Sendable, Identifiable {
 
     public var status: SubagentStatus { SubagentStatus(wire: wireStatus) }
 
-    /// Provider-native children cannot receive messages; delegate_task children can.
-    public var isReadOnly: Bool { origin != "app_owned" }
+    /// A subagent the provider started on its own. It takes messages too: the first one promotes it to
+    /// an app-owned sub-session (see `PromotedSubagent`), which then replaces it everywhere.
+    public var isProviderNative: Bool { origin != "app_owned" }
 
     public var firstPromptLine: String {
         let line = prompt.split(whereSeparator: \.isNewline).lazy
@@ -90,6 +91,47 @@ public struct SubagentInfo: Equatable, Sendable, Identifiable {
         if status == .running { return max(0, now.timeIntervalSince(start)) }
         guard let end = (completedAt ?? updatedAt).flatMap(TimelineFormat.date) else { return nil }
         return max(0, end.timeIntervalSince(start))
+    }
+}
+
+/// A provider-native subagent cannot be messaged in place, so a message to it makes the engine promote it:
+/// an app-owned sub-session under the same parent, seeded with the native agent's history. The twin's id is
+/// derived from the native thread's, so both sides find it without a lookup.
+public enum PromotedSubagent {
+    static let prefix = "promoted:"
+
+    /// The thread id the promoted twin of native thread `nativeThreadID` has (or will have).
+    public static func threadID(for nativeThreadID: String) -> String { prefix + nativeThreadID }
+
+    public static func isTwin(_ threadID: String) -> Bool { threadID.hasPrefix(prefix) }
+
+    /// The native thread a twin replaces.
+    public static func nativeThreadID(of twinID: String) -> String? {
+        isTwin(twinID) ? String(twinID.dropFirst(prefix.count)) : nil
+    }
+
+    /// The first message of a promoted session opens with this block (the native agent's history for the
+    /// model). It is context, not something the user typed, so views drop it.
+    static let contextOpen = "<subagent_context>"
+    static let contextClose = "</subagent_context>"
+
+    public static func strippingContext(from text: String) -> String {
+        guard text.hasPrefix(contextOpen), let end = text.range(of: contextClose) else { return text }
+        return String(text[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+extension SubagentInfo {
+    /// This subagent as its promoted twin: app-owned, with the twin's thread.
+    public var promoted: SubagentInfo {
+        guard isProviderNative, let child = childThreadId else { return self }
+        var twin = self
+        let id = PromotedSubagent.threadID(for: child)
+        twin.id = id
+        twin.subagentId = id
+        twin.origin = "app_owned"
+        twin.childThreadId = id
+        return twin
     }
 }
 

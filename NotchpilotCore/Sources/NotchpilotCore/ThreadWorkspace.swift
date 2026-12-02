@@ -281,6 +281,8 @@ public struct ThreadConversation: Sendable, Equatable {
     public private(set) var timelineRows: [TimelineRow] = []
     private var rowStarts: [Int] = []
     private var latestTodoID: String?
+    /// Provider-native subagent threads whose promoted twin is in this thread: the twin shows instead.
+    private var replacedNativeChildren: Set<String> = []
     /// Bumps whenever the entries change; views use it to pin the scroll position once per batch.
     public private(set) var revision = 0
 
@@ -288,6 +290,7 @@ public struct ThreadConversation: Sendable, Equatable {
         let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         self.entries = byID.values.sorted(by: Self.precedes)
         indices = Dictionary(uniqueKeysWithValues: self.entries.enumerated().map { ($0.element.id, $0.offset) })
+        for entry in self.entries { noteReplacement(by: entry) }
         rebuildTimeline(from: 0, full: true)
     }
 
@@ -297,10 +300,22 @@ public struct ThreadConversation: Sendable, Equatable {
     public var subagents: [SubagentInfo] {
         var seen: Set<String> = []
         return entries.compactMap { entry in
-            guard entry.kind == .subagent, let info = entry.detail?.subagent,
+            guard entry.kind == .subagent, let info = entry.detail?.subagent, !isReplaced(info),
                   seen.insert(info.subagentId).inserted else { return nil }
             return info
         }
+    }
+
+    private func isReplaced(_ info: SubagentInfo) -> Bool {
+        info.isProviderNative && info.childThreadId.map(replacedNativeChildren.contains) == true
+    }
+
+    /// Remembers the native thread a promoted twin's entry replaces. True when that is new.
+    @discardableResult
+    private mutating func noteReplacement(by entry: ConversationEntry) -> Bool {
+        guard entry.kind == .subagent, let child = entry.detail?.subagent?.childThreadId,
+              let native = PromotedSubagent.nativeThreadID(of: child) else { return false }
+        return replacedNativeChildren.insert(native).inserted
     }
 
     func entry(withID id: String) -> ConversationEntry? {
@@ -315,7 +330,8 @@ public struct ThreadConversation: Sendable, Equatable {
         revision += 1
         var reindexFrom = entries.count
         var dirty: Int
-        var full = entry.kind == .todo
+        // A new twin hides a native row that may sit above the rows a partial rebuild would redo.
+        var full = entry.kind == .todo || noteReplacement(by: entry)
         if let index = indices[entry.id] {
             if entries[index].kind != entry.kind { full = true }
             if entries[index].timestamp == entry.timestamp {
@@ -353,13 +369,14 @@ public struct ThreadConversation: Sendable, Equatable {
     private mutating func rebuildTimeline(from index: Int, full: Bool) {
         if full || timelineRows.isEmpty {
             latestTodoID = entries.last { $0.kind == .todo }?.id
-            let built = ConversationTimeline.build(entries, from: 0, latestTodo: latestTodoID)
+            let built = ConversationTimeline.build(entries, from: 0, latestTodo: latestTodoID, hiding: replacedNativeChildren)
             timelineRows = built.rows
             rowStarts = built.starts
             return
         }
         let row = rowStarts.lastIndex { $0 <= index } ?? 0
-        let built = ConversationTimeline.build(entries, from: rowStarts[row], latestTodo: latestTodoID)
+        let built = ConversationTimeline.build(entries, from: rowStarts[row], latestTodo: latestTodoID,
+                                                  hiding: replacedNativeChildren)
         timelineRows.removeSubrange(row...)
         rowStarts.removeSubrange(row...)
         timelineRows += built.rows

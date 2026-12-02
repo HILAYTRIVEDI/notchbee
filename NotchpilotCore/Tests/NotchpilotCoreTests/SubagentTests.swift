@@ -57,7 +57,7 @@ struct SubagentTests {
         let decoded = try Self.item(Self.item("i1", subagent: "s1", extra: #","progress":"Fetching""#))
         let info = try #require(decoded.subagent)
         #expect(info.subagentId == "s1" && info.childThreadId == "child-thread")
-        #expect(info.origin == "provider_native" && info.isReadOnly)
+        #expect(info.origin == "provider_native" && info.isProviderNative)
         #expect(info.firstPromptLine == "Check Paris weather")
         #expect(info.progress == "Fetching" && info.result == nil)
         #expect(info.status == .running && info.turnID == "run-1")
@@ -69,7 +69,7 @@ struct SubagentTests {
         let json = Self.item("i2", subagent: "s2", status: "completed", result: #""Sunny""#, child: "null")
             .replacingOccurrences(of: "provider_native", with: "app_owned")
         let info = try #require(try Self.item(json).subagent)
-        #expect(info.childThreadId == nil && !info.isReadOnly)
+        #expect(info.childThreadId == nil && !info.isProviderNative)
         #expect(info.result == "Sunny" && info.status == .done)
     }
 

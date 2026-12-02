@@ -129,9 +129,10 @@ public final class T3Client: AgentBackend {
 
     public func sendPrompt(sessionId: String, text: String, attachments: [ComposerAttachment] = []) async throws {
         let connection = try requireConnection()
+        let target = projection.messageTarget(for: sessionId)
         _ = try await withUploadedAttachments(attachments, on: connection) { uploaded in
             try await connection.call("orchestration.dispatchCommand", DispatchMessage(
-                threadId: sessionId, text: ComposerAttachment.prompt(text, hasAttachments: !uploaded.isEmpty),
+                threadId: target, text: ComposerAttachment.prompt(text, hasAttachments: !uploaded.isEmpty),
                 attachments: uploaded
             ), timeout: Self.attachmentDispatchTimeout(uploaded.count))
         }
@@ -1996,7 +1997,8 @@ extension T3Client {
             case "assistant_message", "user_message":
                 guard let messageId, let text else { return nil }
                 return .init(id: "message:" + messageId, kind: type == "assistant_message" ? .assistant : .user,
-                             text: text, timestamp: timestamp, streaming: streaming == true)
+                             text: type == "user_message" ? PromotedSubagent.strippingContext(from: text) : text,
+                             timestamp: timestamp, streaming: streaming == true)
             case "reasoning":
                 guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                 return make(.reasoning, text: text)
@@ -2413,6 +2415,19 @@ extension T3Client {
             return session
         }
 
+        private func isProviderNative(_ id: String) -> Bool {
+            guard let thread = shell(id)?.thread ?? details[id]?.thread else { return false }
+            return thread.isSubagent && thread.creationSource == "provider"
+        }
+
+        /// The thread a message to `id` goes to. A provider-native subagent cannot take messages itself, so
+        /// the first one goes to it anyway and the engine promotes it; after that its twin takes them.
+        func messageTarget(for id: String) -> String {
+            guard isProviderNative(id) else { return id }
+            let twin = PromotedSubagent.threadID(for: id)
+            return threadIDs.contains(twin) ? twin : id
+        }
+
         /// The subagent's name: its thread's title unless that is a placeholder, then what the parent's
         /// timeline knows about it (the task title, then the prompt).
         private func subagentTitle(of thread: Thread) -> String {
@@ -2424,9 +2439,12 @@ extension T3Client {
         /// Every subagent below the listed thread `id`, in the order its timeline started them. They are
         /// tracked here but never become top-level sessions.
         private func subagentSummaries(of id: String) -> [SessionSummary] {
+            let known = threadIDs
             let children = threadIDs.filter { child in
                 (shell(child)?.thread ?? details[child]?.thread).map { $0.isSubagent && $0.lineage?.sideChat != true } == true
                     && listedAncestor(of: child) == id
+                    // A native child that was promoted is replaced by its twin: one entry per agent.
+                    && !(isProviderNative(child) && known.contains(PromotedSubagent.threadID(for: child)))
             }
             guard !children.isEmpty else { return [] }
             let order = (details[id]?.conversation.subagents ?? []).compactMap(\.childThreadId)

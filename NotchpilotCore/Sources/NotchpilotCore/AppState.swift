@@ -179,6 +179,11 @@ public struct OpenSubagent: Sendable, Equatable {
             parentThreadID: parent.id, parentTitle: parent.title)
     }
 
+    /// The same agent once it was promoted: its app-owned twin replaces the native thread.
+    public var promoted: OpenSubagent {
+        OpenSubagent(info: info.promoted, parentThreadID: parentThreadID, parentTitle: parentTitle)
+    }
+
     /// The name to show for the open subagent: its thread's title when the parent knows it.
     public func name(in sessions: [SessionSummary]) -> String {
         let thread = sessions.first { $0.id == parentThreadID }?.subagents.first { $0.id == info.childThreadId }
@@ -282,6 +287,19 @@ public final class AppState {
     }
 }
 
+/// Once the engine has promoted the open provider-native subagent, its twin is what the user talks to:
+/// the open view moves over to it.
+private func followPromotion(_ state: inout StateSnapshot) {
+    guard let open = state.openSubagent, open.info.isProviderNative, let native = open.info.childThreadId,
+          let parent = state.sessions.first(where: { $0.id == open.parentThreadID }),
+          parent.subagents.contains(where: { $0.id == PromotedSubagent.threadID(for: native) }) else { return }
+    let twin = open.promoted
+    state.openThreadID = twin.info.childThreadId
+    state.openSubagent = twin
+    state.conversation = nil
+    state.conversationUnavailable = false
+}
+
 public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
     var next = state
     switch event {
@@ -299,6 +317,7 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
     case .sessionsResynced(let sessions):
         next.previousResolution.removeAll()
         next.sessions = sessions
+        followPromotion(&next)
         next.pendingApprovals.removeAll()
         next.pendingUserInputs.removeAll()
         next.userInputError = nil
@@ -334,6 +353,7 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
         next.panelTab = .thread
         next.workspaceOpen = true
         next.hoverSuppressed = false
+        followPromotion(&next)
     case .openThread(let id):
         next.openSubagent = nil
         if next.openThreadID != id {
@@ -361,6 +381,7 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
         } else {
             next.sessions.append(session)
         }
+        followPromotion(&next)
         guard session.status != previousStatus else { return next }
         switch session.status {
         case .running:

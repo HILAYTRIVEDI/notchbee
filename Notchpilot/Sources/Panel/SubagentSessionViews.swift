@@ -92,9 +92,6 @@ private struct SessionAgentRow: View {
                     .font(.system(size: T3.small))
                     .foregroundStyle(T3.foreground.opacity(0.92))
                     .lineLimit(1).truncationMode(.tail)
-                if child.isProviderNative {
-                    Image(systemName: "lock").font(.system(size: 9)).foregroundStyle(T3.faint).help("Read-only")
-                }
                 Spacer(minLength: 6)
                 if waiting {
                     Text("Needs you").font(.system(size: T3.caption, weight: .medium)).foregroundStyle(T3.warning)

@@ -19,7 +19,7 @@ setEngineNativeDirectory(fileURLToPath(new URL("../..", import.meta.url)));
 const { makeClaudeQueryOptions } = await import(
   "../orchestration-v2/Adapters/ClaudeAdapterV2.ts"
 );
-const { codexSubagentConfig } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
+const { codexSubagentConfig, setCodexAppServerVersion } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
 const { buildCodexAdditionalContext } = await import("../provider/CodexDeveloperInstructions.ts");
 
 afterEach(() => setCurrentSubagentMode("sessions"));
@@ -155,11 +155,35 @@ describe("Claude", () => {
 });
 
 describe("Codex", () => {
-  test("sessions mode switches off native multi-agent for the thread", () => {
-    expect(codexSubagentConfig("sessions")).toEqual({
-      "features.multi_agent": false,
-      "features.multi_agent_v2": false,
-    });
-    expect(codexSubagentConfig("provider")).toEqual({});
+  test("an older Codex gets the boolean flags", () => {
+    for (const version of [undefined, null, "0.156.1", "0.168.9", "garbage"]) {
+      expect(codexSubagentConfig("sessions", version)).toEqual({
+        "features.multi_agent": false,
+        "features.multi_agent_v2": false,
+      });
+    }
+    expect(codexSubagentConfig("provider", "0.169.0")).toEqual({});
+  });
+
+  test("0.169 and later get the v2 table, the only switch that removes spawn_agent there", () => {
+    for (const version of ["0.169.0", "0.169.4", "0.170.0", "1.0.0"]) {
+      const config = codexSubagentConfig("sessions", version);
+      expect(config).toEqual({
+        "features.multi_agent": false,
+        "features.multi_agent_v2.disable_native_tools": true,
+      });
+      // A boolean and a table cannot both set the same feature.
+      expect("features.multi_agent_v2" in config).toBe(false);
+    }
+  });
+
+  test("the thread config follows the app-server version", () => {
+    setCodexAppServerVersion("0.169.0");
+    expect(codexSubagentConfig("sessions")).toHaveProperty(
+      ["features.multi_agent_v2.disable_native_tools"],
+      true,
+    );
+    setCodexAppServerVersion(null);
+    expect(codexSubagentConfig("sessions")).toHaveProperty(["features.multi_agent_v2"], false);
   });
 });
