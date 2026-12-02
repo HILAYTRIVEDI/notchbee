@@ -191,6 +191,8 @@ export const runMacAction = Effect.fn("MacActionExecutor.runMacAction")(function
     return yield* failure("capability_denied", disabledMessage(input.tool));
   }
   const action = yield* plan(input.tool, config, input.params);
+  // Listing only reads the user's own allowlist and runs nothing, so it needs no card.
+  if (action.kind === "shortcut-list") return { output: yield* execute(action) };
 
   const outcome = yield* approvals.request({
     threadId: input.threadId,

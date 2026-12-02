@@ -116,7 +116,7 @@ describe("approval", () => {
     }
   });
 
-  test("every tool asks, whatever it does", async () => {
+  test("every tool that acts asks, whatever it does", async () => {
     const h = harness({ config: { shortcuts: ["Morning"], rawAppleScript: true } });
     const calls: Array<[string, Record<string, unknown>]> = [
       ["mac_open_app", { name: "Safari" }],
@@ -128,7 +128,6 @@ describe("approval", () => {
       ["mac_finder_selection", {}],
       ["mac_media_control", { app: "Music", command: "pause" }],
       ["mac_notify", { title: "t", body: "b" }],
-      ["mac_shortcuts_list", {}],
       ["mac_shortcut_run", { name: "Morning" }],
       ["mac_run_applescript", { script: "return 1" }],
     ];
@@ -237,6 +236,7 @@ describe("shortcuts", () => {
     const exit = await h.call("mac_shortcuts_list", {});
     expect(Exit.isSuccess(exit) && exit.value.output).toBe("A\nB");
     expect(h.runs).toHaveLength(0);
+    expect(h.asked).toHaveLength(0);
   });
 });
 

@@ -1,6 +1,6 @@
 diff --git a/apps/server/src/macActions/MacActionExecutor.test.ts b/apps/server/src/macActions/MacActionExecutor.test.ts
 new file mode 100644
-index 0000000..3914fd2
+index 0000000..4b506d0
 --- /dev/null
 +++ b/apps/server/src/macActions/MacActionExecutor.test.ts
 @@ -0,0 +1,296 @@
@@ -122,7 +122,7 @@ index 0000000..3914fd2
 +    }
 +  });
 +
-+  test("every tool asks, whatever it does", async () => {
++  test("every tool that acts asks, whatever it does", async () => {
 +    const h = harness({ config: { shortcuts: ["Morning"], rawAppleScript: true } });
 +    const calls: Array<[string, Record<string, unknown>]> = [
 +      ["mac_open_app", { name: "Safari" }],
@@ -134,7 +134,6 @@ index 0000000..3914fd2
 +      ["mac_finder_selection", {}],
 +      ["mac_media_control", { app: "Music", command: "pause" }],
 +      ["mac_notify", { title: "t", body: "b" }],
-+      ["mac_shortcuts_list", {}],
 +      ["mac_shortcut_run", { name: "Morning" }],
 +      ["mac_run_applescript", { script: "return 1" }],
 +    ];
@@ -243,6 +242,7 @@ index 0000000..3914fd2
 +    const exit = await h.call("mac_shortcuts_list", {});
 +    expect(Exit.isSuccess(exit) && exit.value.output).toBe("A\nB");
 +    expect(h.runs).toHaveLength(0);
++    expect(h.asked).toHaveLength(0);
 +  });
 +});
 +
@@ -302,10 +302,10 @@ index 0000000..3914fd2
 +});
 diff --git a/apps/server/src/macActions/MacActionExecutor.ts b/apps/server/src/macActions/MacActionExecutor.ts
 new file mode 100644
-index 0000000..b1bae7e
+index 0000000..8596a4d
 --- /dev/null
 +++ b/apps/server/src/macActions/MacActionExecutor.ts
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,214 @@
 +/**
 + * Runs one Mac action for a thread: check it is enabled, validate it, ask the user, check again,
 + * run it. Nothing runs unless the user approved this exact call. Settings are read on every
@@ -499,6 +499,8 @@ index 0000000..b1bae7e
 +    return yield* failure("capability_denied", disabledMessage(input.tool));
 +  }
 +  const action = yield* plan(input.tool, config, input.params);
++  // Listing only reads the user's own allowlist and runs nothing, so it needs no card.
++  if (action.kind === "shortcut-list") return { output: yield* execute(action) };
 +
 +  const outcome = yield* approvals.request({
 +    threadId: input.threadId,
