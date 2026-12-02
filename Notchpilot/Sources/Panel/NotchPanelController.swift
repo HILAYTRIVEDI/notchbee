@@ -433,7 +433,7 @@ final class NotchPanelController {
 
     func respondToNotification(requestID: String, threadID: String, decision: ApprovalDecision) -> Bool {
         guard let request = appState.panelSnapshot.pendingApprovals.first(where: {
-            $0.id == requestID && $0.threadId == threadID
+            $0.id == requestID && $0.concerns(threadID)
         }) else { return false }
         return respond(to: request, decision: decision)
     }
@@ -517,11 +517,11 @@ final class NotchPanelController {
             if state.workspaceOpen { return state.pendingApprovals.first }
             if let notice = presentation.notice {
                 guard notice.kind == .approval else { return nil }
-                return state.pendingApprovals.first { $0.threadId == notice.sessionID }
+                return state.pendingApprovals.first { $0.concerns(notice.sessionID) }
             }
             let id = NotchPresentation.relevantSession(in: state)?.id
-            return state.pendingApprovals.first { $0.threadId == id }
-        case .thread: return state.pendingApprovals.first { $0.threadId == state.openThreadID }
+            return state.pendingApprovals.first { $0.concerns(id) }
+        case .thread: return state.pendingApprovals.first { $0.concerns(state.openThreadID) }
         case .new, .settings: return nil
         }
     }

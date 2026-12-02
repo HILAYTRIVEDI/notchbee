@@ -516,7 +516,7 @@ public final class T3Client: AgentBackend {
                         }
                     case .detail(let threadID):
                         connection.dictationReplies[threadID]?.finish(throwing: ClientError.disconnected)
-                        let isVisible = visibleDetails.contains(threadID) && projection.threadIDs.contains(threadID)
+                        let isVisible = visibleDetails.contains(threadID) && projection.canSubscribe(threadID)
                         if !isVisible && projection.needsApprovalDetails(threadID) { throw ClientError.disconnected }
                         projection.dropDetail(threadID).forEach(emit)
                         connection.unavailableDetails.insert(threadID)
@@ -549,12 +549,12 @@ public final class T3Client: AgentBackend {
         while connection.needsDetailPass, connection === self.connection {
             connection.needsDetailPass = false
             let consumers = visibleDetails.union(connection.dictationReplies.keys)
-            let wanted = projection.approvalThreads.union(consumers.intersection(projection.threadIDs))
+            let wanted = projection.approvalThreads.union(consumers.filter(projection.canSubscribe))
             let subscribed = Set(connection.streams.values.compactMap(\.threadID))
             for threadID in subscribed.subtracting(wanted) {
                 guard connection === self.connection, !projection.needsApprovalDetails(threadID),
-                      !visibleDetails.contains(threadID) || !projection.threadIDs.contains(threadID),
-                      connection.dictationReplies[threadID] == nil || !projection.threadIDs.contains(threadID)
+                      !visibleDetails.contains(threadID) || !projection.canSubscribe(threadID),
+                      connection.dictationReplies[threadID] == nil || !projection.canSubscribe(threadID)
                 else { continue }
                 connection.dictationReplies[threadID]?.finish(throwing: ClientError.disconnected)
                 projection.dropDetail(threadID).forEach(emit)
@@ -564,7 +564,7 @@ public final class T3Client: AgentBackend {
                 guard connection === self.connection,
                       projection.needsApprovalDetails(threadID) ||
                         ((visibleDetails.contains(threadID) || connection.dictationReplies[threadID] != nil) &&
-                            projection.threadIDs.contains(threadID)) else { continue }
+                            projection.canSubscribe(threadID)) else { continue }
                 try await connection.subscribe(.detail(threadID), method: "orchestration.subscribeThread",
                                                payload: ThreadDetail(threadId: threadID))
             }
@@ -1578,11 +1578,16 @@ extension T3Client {
         let latestUserMessageAt: String?
         let modelSelection: ThreadModelSelection?
         let lineage: Lineage?
+        /// "provider" for children a provider started on its own; those cannot receive messages.
+        let creationSource: String?
 
         struct Lineage: Decodable {
             let relationshipToParent: String?
             let sideChat: Bool?
+            let parentThreadId: String?
         }
+
+        var isSubagent: Bool { lineage?.relationshipToParent == "subagent" }
 
         /// Subagents and side chats live inside their parent's view, never in session lists.
         var isListed: Bool {
@@ -1878,6 +1883,8 @@ extension T3Client {
         let questions: [Question]
         /// Best human label for a dynamic tool's JSON input.
         let dynamicLabel: String?
+        /// Set on `subagent` items. Deduped bodies are restored per thread before the entry is built.
+        var subagent: SubagentInfo?
 
         enum CodingKeys: String, CodingKey {
             case type, title, requestId, prompt, reason, appName, id, status, startedAt, updatedAt, completedAt
@@ -1885,6 +1892,8 @@ extension T3Client {
             case changes, providerTurnId, nativeItemRef
             case output, exitCode, outputIndicatesFailure, additions, deletions, diffStr
             case steps, explanation, markdown, failure, pattern, patterns, summary, requestKind, questions
+            case runId, subagentId, origin, driver, providerInstanceId, childThreadId, progress, result
+            case promptOmitted, resultOmitted
         }
 
         init(from decoder: Decoder) throws {
@@ -1926,6 +1935,24 @@ extension T3Client {
             requestKind = try? fields.decodeIfPresent(String.self, forKey: .requestKind)
             questions = type == "user_input_request"
                 ? (try? fields.decodeIfPresent(LossyArray<Question>.self, forKey: .questions))?.elements ?? [] : []
+            if type == "subagent", let subagentId = try? fields.decodeIfPresent(String.self, forKey: .subagentId) {
+                let runId = try? fields.decodeIfPresent(String.self, forKey: .runId)
+                subagent = SubagentInfo(
+                    id: id ?? subagentId, subagentId: subagentId,
+                    origin: (try? fields.decodeIfPresent(String.self, forKey: .origin)) ?? "provider_native",
+                    driver: (try? fields.decodeIfPresent(String.self, forKey: .driver)) ?? "",
+                    providerInstanceId: (try? fields.decodeIfPresent(String.self, forKey: .providerInstanceId)) ?? "",
+                    childThreadId: (try? fields.decodeIfPresent(String.self, forKey: .childThreadId)) ?? nil,
+                    prompt: prompt ?? "",
+                    progress: (try? fields.decodeIfPresent(String.self, forKey: .progress)) ?? nil,
+                    result: (try? fields.decodeIfPresent(String.self, forKey: .result)) ?? nil,
+                    wireStatus: status ?? "running", startedAt: startedAt, completedAt: completedAt, updatedAt: updatedAt,
+                    turnID: (runId ?? nil) ?? providerTurnId,
+                    promptOmitted: (try? fields.decodeIfPresent(Bool.self, forKey: .promptOmitted)) == true,
+                    resultOmitted: (try? fields.decodeIfPresent(Bool.self, forKey: .resultOmitted)) == true)
+            } else {
+                subagent = nil
+            }
             switch type {
             case "command_execution":
                 toolPayload = .init(kind: "Shell", command: input)
@@ -2011,7 +2038,12 @@ extension T3Client {
                 let subject = prompt ?? reason ?? appName ?? title ?? "Request"
                 return make(.approval, text: Product.displayText(subject), detail: .init(
                     title: requestKind ?? "", failed: status == "failed" || status == "cancelled"))
-            case "checkpoint", "notification", "user_input_request", "fork", "handoff", "thread_created", "subagent",
+            case "subagent":
+                guard let subagent else { return nil }
+                var detail = ConversationDetail()
+                detail.subagent = subagent
+                return make(.subagent, text: subagent.firstPromptLine, detail: detail)
+            case "checkpoint", "notification", "user_input_request", "fork", "handoff", "thread_created",
                  "secret_request", "link_request":
                 return nil
             default:
@@ -2062,6 +2094,12 @@ extension T3Client {
         private(set) var details: [String: Detail] = [:]
 
         var threadIDs: Set<String> { Set(active.keys).union(archive.keys) }
+
+        /// Subagent threads the parent's timeline pointed at. The shell leaves idle ones out, but their
+        /// detail can still be opened.
+        private var childThreads: Set<String> = []
+
+        func canSubscribe(_ id: String) -> Bool { active[id] != nil || archive[id] != nil || childThreads.contains(id) }
 
         var approvalThreads: Set<String> {
             Set(threadIDs.filter(needsApprovalDetails))
@@ -2135,6 +2173,7 @@ extension T3Client {
                 let previous = details[id]?.advertised ?? [:]
                 let previousInputs = details[id]?.advertisedInputs ?? [:]
                 details[id] = Detail(snapshot)
+                childThreads.formUnion(snapshot.turnItems.compactMap { $0.subagent?.childThreadId })
                 let removed = previous.keys.filter { details[id]?.pending[$0] == nil }
                 let removedInputs = previousInputs.keys.filter { details[id]?.pendingInputs[$0] == nil }
                 let entries = details[id]?.conversation.entries ?? []
@@ -2160,7 +2199,12 @@ extension T3Client {
                     return withdrawApproval(request.id, threadID: id, decision: request.approvalDecision)
                 case .message(let message):
                     return updateConversation(message.entry, id: id)
-                case .item(let item):
+                case .item(var item):
+                    if var info = item.subagent {
+                        details[id]?.subagentBodies.restore(&info)
+                        item.subagent = info
+                        if let child = info.childThreadId { childThreads.insert(child) }
+                    }
                     if item.type == "user_input_request", let requestID = item.requestId {
                         if details[id]?.pendingInputs[requestID] != nil { details[id]?.inputItems[requestID] = item }
                         return refreshUserInputs(id)
@@ -2277,7 +2321,55 @@ extension T3Client {
         }
 
         private func sessionEvent(_ id: String) -> [AppEvent] {
-            summary(id).map { [.sessionUpdated($0)] } ?? []
+            // A subagent has no row of its own, but its state feeds its parent's: running while it runs.
+            if let thread = (shell(id)?.thread ?? details[id]?.thread), !thread.isListed {
+                return listedAncestor(of: id).map { sessionEvent($0) } ?? []
+            }
+            return summary(id).map { [.sessionUpdated($0)] } ?? []
+        }
+
+        /// The nearest listed thread above `id`, through any chain of subagents.
+        func listedAncestor(of id: String) -> String? {
+            var current = id
+            var seen: Set<String> = [id]
+            while let thread = shell(current)?.thread ?? details[current]?.thread, thread.isSubagent,
+                  let parent = thread.lineage?.parentThreadId, seen.insert(parent).inserted {
+                if let parentThread = shell(parent)?.thread ?? details[parent]?.thread, parentThread.isListed {
+                    return parent
+                }
+                current = parent
+            }
+            return nil
+        }
+
+        /// Whether a subagent below `id` is still working. Stale children are ignored so a child the engine
+        /// never closed cannot keep its parent "running" forever.
+        private func hasRunningSubagent(_ id: String) -> Bool {
+            let cutoff = Date.now.addingTimeInterval(-15 * 60)
+            return threadIDs.contains { childID in
+                guard let child = shell(childID), child.thread.isSubagent,
+                      Self.sessionStatus(wire: child.activityRunStatus ?? child.status) == .running,
+                      (child.thread.updateDate ?? .distantPast) > cutoff else { return false }
+                return listedAncestor(of: childID) == id
+            }
+        }
+
+        private static func sessionStatus(wire: String) -> SessionSummary.Status {
+            switch wire {
+            case "preparing", "queued", "starting", "running", "waiting": .running
+            case "completed": .completed
+            case "interrupted", "cancelled", "rolled_back": .interrupted
+            case "failed": .failed
+            default: .idle
+            }
+        }
+
+        /// What a request raised inside a subagent needs to surface on its parent's row.
+        private func origin(of id: String, title: String) -> (parent: String?, subagent: String?, session: String) {
+            guard let thread = shell(id)?.thread ?? details[id]?.thread, thread.isSubagent,
+                  let parent = listedAncestor(of: id) else { return (nil, nil, title) }
+            let parentTitle = (shell(parent)?.thread ?? details[parent]?.thread)?.title ?? title
+            return (parent, Product.displayText(title), parentTitle)
         }
 
         private func summary(_ id: String) -> SessionSummary? {
@@ -2285,13 +2377,8 @@ extension T3Client {
             let detail = details[id]
             guard let thread = shell?.thread ?? detail?.thread, thread.isListed else { return nil }
             let wireStatus = shell?.activityRunStatus ?? shell?.status ?? detail?.latestRun?.status ?? "idle"
-            let status: SessionSummary.Status = switch wireStatus {
-            case "preparing", "queued", "starting", "running", "waiting": .running
-            case "completed": .completed
-            case "interrupted", "cancelled", "rolled_back": .interrupted
-            case "failed": .failed
-            default: .idle
-            }
+            var status = Self.sessionStatus(wire: wireStatus)
+            if (status == .idle || status == .completed), hasRunningSubagent(id) { status = .running }
             var session = SessionSummary(id: id, title: Product.displayText(thread.title),
                                          providerInstanceId: thread.providerInstanceId, status: status)
             let project = projects[thread.projectId]
@@ -2323,8 +2410,10 @@ extension T3Client {
             var updates: [AppEvent] = []
             for pending in detail.pendingInputs.values.sorted(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) {
                 guard let questions = detail.inputItems[pending.id]?.questions.map(\.model), !questions.isEmpty else { continue }
-                let request = UserInputRequest(id: pending.id, threadId: id, sessionName: Product.displayText(title),
-                                               questions: questions)
+                let source = origin(of: id, title: title)
+                let request = UserInputRequest(id: pending.id, threadId: id, sessionName: Product.displayText(source.session),
+                                               questions: questions, parentThreadId: source.parent,
+                                               subagentName: source.subagent)
                 if detail.advertisedInputs[pending.id] != request {
                     detail.advertisedInputs[pending.id] = request
                     updates.append(.userInputRequested(request))
@@ -2347,11 +2436,13 @@ extension T3Client {
                 // supplies the command or paths in that case.
                 let context = [item?.reason, item?.title, item?.prompt].compactMap { $0 }
                     .first { !$0.isEmpty && $0 != action }
+                let source = origin(of: id, title: title)
                 let request = ApprovalRequest(
-                    id: pending.id, threadId: id, sessionName: Product.displayText(title),
+                    id: pending.id, threadId: id, sessionName: Product.displayText(source.session),
                     toolName: Product.displayText(payload?.kind ?? pending.tool),
                     command: action ?? (pending.requiresToolPayload ? "Tool details unavailable. Review in the desktop app." : ""),
-                    context: context.map(Product.displayText), canApprove: !pending.requiresToolPayload || action != nil
+                    context: context.map(Product.displayText), canApprove: !pending.requiresToolPayload || action != nil,
+                    parentThreadId: source.parent, subagentName: source.subagent
                 )
                 if detail.advertised[pending.id] != request {
                     detail.advertised[pending.id] = request
@@ -2375,10 +2466,22 @@ extension T3Client {
         var pendingInputs: [String: RuntimeRequest]
         var inputItems: [String: TurnItem]
         var advertisedInputs: [String: UserInputRequest] = [:]
+        var subagentBodies = SubagentBodies()
 
         init(_ snapshot: ThreadProjection) {
             thread = snapshot.thread
-            conversation = ThreadConversation(snapshot.turnItems.compactMap(\.entry) + (snapshot.messages ?? []).map(\.entry))
+            // Deduped subagent bodies may come before the item that carries them, so learn every body first.
+            for case let info? in snapshot.turnItems.map(\.subagent) { subagentBodies.record(info) }
+            var bodies = subagentBodies
+            let items = snapshot.turnItems.map { item -> TurnItem in
+                guard var info = item.subagent else { return item }
+                bodies.restore(&info)
+                var copy = item
+                copy.subagent = info
+                return copy
+            }
+            subagentBodies = bodies
+            conversation = ThreadConversation(items.compactMap(\.entry) + (snapshot.messages ?? []).map(\.entry))
             latestRun = snapshot.runs.max { $0.ordinal < $1.ordinal }
             let actionable = snapshot.runtimeRequests.filter(\.canRespond)
             pending = Dictionary(actionable.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })

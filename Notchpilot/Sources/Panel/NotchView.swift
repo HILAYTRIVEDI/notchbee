@@ -150,11 +150,11 @@ struct NotchView: View {
         snapshot.panelTab == .new && connected && layer == .workspace ? projectID : nil
     }
     private var approvals: [ApprovalRequest] {
-        if isThread { return snapshot.pendingApprovals.filter { $0.threadId == snapshot.openThreadID } }
+        if isThread { return snapshot.pendingApprovals.filter { $0.concerns(snapshot.openThreadID) } }
         return snapshot.pendingApprovals
     }
     private var userInputs: [UserInputRequest] {
-        if isThread { return snapshot.pendingUserInputs.filter { $0.threadId == snapshot.openThreadID } }
+        if isThread { return snapshot.pendingUserInputs.filter { $0.concerns(snapshot.openThreadID) } }
         return snapshot.pendingUserInputs
     }
 
@@ -509,8 +509,8 @@ struct NotchView: View {
     private var hoverCard: some View {
         let sessions = hoverSessions
         let topSummary = snapshot.approvalError ?? actionError
-            ?? snapshot.pendingApprovals.first { $0.threadId == sessions.first?.id }?.command
-            ?? snapshot.pendingUserInputs.first { $0.threadId == sessions.first?.id }?.questions.first?.question
+            ?? snapshot.pendingApprovals.first { $0.concerns(sessions.first?.id) }?.command
+            ?? snapshot.pendingUserInputs.first { $0.concerns(sessions.first?.id) }?.questions.first?.question
             ?? presentation.previewLine
         return Group {
             if sessions.isEmpty {
@@ -581,10 +581,10 @@ struct NotchView: View {
         HoverSessionRow(
             session: session,
             preview: preview,
-            request: snapshot.pendingApprovals.first { $0.threadId == session.id },
+            request: snapshot.pendingApprovals.first { $0.concerns(session.id) },
             needsReview: session.pendingRuntimeRequest?.isApproval == true,
             needsInput: session.pendingRuntimeRequest?.isUserInput == true ||
-                snapshot.pendingUserInputs.contains { $0.threadId == session.id },
+                snapshot.pendingUserInputs.contains { $0.concerns(session.id) },
             connected: connected,
             reduceMotion: reduceMotion,
             rowHeight: Self.hoverRowHeight,
@@ -658,6 +658,7 @@ struct NotchView: View {
                 if !voiceVisible {
                     if snapshot.panelTab == .sessions { sessionSearch.padding(.top, 8) }
                     if isThread, let session { threadHeader(session).padding(.top, 8) }
+                    else if isThread, let subagent = snapshot.openSubagent { subagentHeader(subagent).padding(.top, 8) }
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chromeHeight = $0 }
@@ -667,6 +668,7 @@ struct NotchView: View {
                     ThreadTimeline(state: state, threadRunning: session?.status == .running, sending: busy) {
                         threadContent
                     }
+                    .environment(\.openSubagent, openSubagentAction)
                     .id(visibleThreadID)
                 } else {
                     ScrollView {
@@ -756,6 +758,9 @@ struct NotchView: View {
                     .scrollBounceBehavior(.basedOnSize)
                     .frame(height: min(approvalHeight, layout.maxContentHeight * (userInputs.isEmpty ? 0.24 : 0.6)))
                     .padding(.bottom, 5)
+                }
+                if let subagent = snapshot.openSubagent, session == nil {
+                    subagentFooter(subagent)
                 }
                 if let session, !session.isArchived, managing == nil {
                     let draft = Binding(get: { drafts[session.id, default: ""] }, set: { drafts[session.id] = $0 })
@@ -896,8 +901,8 @@ struct NotchView: View {
 
     private func sessionStatusText(_ session: SessionSummary) -> (text: String, warning: Bool) {
         let request = session.pendingRuntimeRequest
-        let needsApproval = request?.isApproval == true || snapshot.pendingApprovals.contains { $0.threadId == session.id }
-        let needsInput = request != nil || snapshot.pendingUserInputs.contains { $0.threadId == session.id }
+        let needsApproval = request?.isApproval == true || snapshot.pendingApprovals.contains { $0.concerns(session.id) }
+        let needsInput = request != nil || snapshot.pendingUserInputs.contains { $0.concerns(session.id) }
         let label = needsApproval ? "Needs approval" : needsInput ? "Needs input" : session.displayStatus
         return (label, needsApproval || needsInput)
     }
@@ -997,8 +1002,91 @@ struct NotchView: View {
         }
     }
 
+    /// Opening a subagent from its parent's timeline. Not offered inside a subagent itself.
+    private var openSubagentAction: ((SubagentInfo) -> Void)? {
+        guard snapshot.openSubagent == nil, let session else { return nil }
+        let parentID = session.id
+        let parentTitle = session.title
+        return { info in
+            state.apply(.openSubagent(OpenSubagent(info: info, parentThreadID: parentID, parentTitle: parentTitle)))
+        }
+    }
+
+    private func subagentHeader(_ subagent: OpenSubagent) -> some View {
+        let info = subagent.info
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                state.apply(.openThread(subagent.parentThreadID))
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                    Text(verbatim: subagent.parentTitle).font(.system(size: T3.small + 0.5, weight: .medium)).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(T3.muted)
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .hoverPlate(radius: 6)
+            }
+            .buttonStyle(.plain).clickableCursor()
+            .help("Back to \(subagent.parentTitle)")
+            .accessibilityLabel("Back to \(subagent.parentTitle)")
+
+            HStack(alignment: .top, spacing: 8) {
+                ProviderBadge(driver: info.driver.isEmpty ? ProviderBrand.driver(instanceID: info.providerInstanceId) : info.driver, size: 26)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(verbatim: info.firstPromptLine.isEmpty ? "Subagent" : info.firstPromptLine)
+                        .font(.system(size: 14, weight: .semibold)).lineLimit(2)
+                    HStack(spacing: 6) {
+                        SubagentStatusDot(status: info.status)
+                        Text(info.status.label)
+                        Text("·").foregroundStyle(T3.faint)
+                        Text(info.isReadOnly ? "Subagent · read-only" : "Subagent")
+                    }
+                    .font(.system(size: T3.caption + 0.5)).foregroundStyle(T3.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(T3.fill, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    @ViewBuilder
+    private func subagentFooter(_ subagent: OpenSubagent) -> some View {
+        let info = subagent.info
+        if info.isReadOnly {
+            HStack(spacing: 6) {
+                Image(systemName: "lock").font(.system(size: 10.5))
+                Text("Subagent · read-only").font(.system(size: T3.small))
+            }
+            .foregroundStyle(T3.muted)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .background(T3.fill, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.top, 4)
+            .accessibilityElement(children: .combine)
+        } else if let id = info.childThreadId {
+            let draft = Binding(get: { drafts[id, default: ""] }, set: { drafts[id] = $0 })
+            let files = Binding(get: { replyAttachments[id, default: []] }, set: { replyAttachments[id] = $0 })
+            PromptComposer(text: draft, placeholder: "Reply to this subagent…", enabled: connected,
+                           busy: busy, button: "Send", voice: voice, focusRequest: nil, commands: [],
+                           stop: nil, attachments: files, supportsUploads: backend()?.supportsAttachmentUploads == true,
+                           fileLimit: backend()?.fileAttachmentLimit, chooseFiles: chooseFiles) {
+                send(id)
+            }
+            .id(id)
+        }
+    }
+
     @ViewBuilder
     private var threadContent: some View {
+        if let subagent = snapshot.openSubagent {
+            SubagentFallback(state: state, info: subagent.info)
+        }
         connectionNotice
         if let error = session?.error { feedback(error) }
         if snapshot.conversationUnavailable {
@@ -1131,7 +1219,10 @@ struct NotchView: View {
                         Image(systemName: "shield.lefthalf.filled").foregroundStyle(T3.warning)
                         Text("\(request.toolName) approval").font(.system(size: T3.small + 0.5, weight: .semibold))
                         Spacer(minLength: 4)
-                        if !isThread {
+                        if let subagent = request.subagentName {
+                            Text(verbatim: isThread ? "Subagent · \(subagent)" : "\(request.sessionName) · Subagent \(subagent)")
+                                .font(.system(size: T3.caption)).foregroundStyle(T3.muted).lineLimit(1)
+                        } else if !isThread {
                             Text(verbatim: request.sessionName).font(.system(size: T3.caption)).foregroundStyle(T3.muted)
                                 .lineLimit(1)
                         }
@@ -1444,7 +1535,9 @@ struct NotchView: View {
     private func send(_ id: String) {
         let text = drafts[id, default: ""]
         let attachments = replyAttachments[id, default: []]
-        guard session?.id == id, session?.isArchived == false, !text.trimmed.isEmpty || !attachments.isEmpty else { return }
+        let isOpenSubagent = session == nil && snapshot.openSubagent.map { !$0.info.isReadOnly && $0.info.childThreadId == id } == true
+        guard isOpenSubagent || (session?.id == id && session?.isArchived == false),
+              !text.trimmed.isEmpty || !attachments.isEmpty else { return }
         perform { backend in
             try await backend.sendPrompt(sessionId: id, text: text, attachments: attachments)
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
@@ -1970,5 +2063,33 @@ private struct HoverSessionRow: View {
         }
         .controlSize(.small)
         .fixedSize()
+    }
+}
+
+/// Shows a subagent's prompt and result when its own thread never loads.
+private struct SubagentFallback: View {
+    let state: AppState
+    let info: SubagentInfo
+    @State private var waited = false
+
+    private var failed: Bool {
+        state.conversation == nil && (state.panelSnapshot.conversationUnavailable || waited)
+    }
+
+    var body: some View {
+        Group {
+            if failed {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("This subagent's thread isn't available. Here is what it was asked and returned.")
+                        .font(.system(size: T3.caption)).foregroundStyle(T3.muted)
+                    SubagentDetailCard(info: info)
+                }
+            }
+        }
+        .task(id: info.id) {
+            waited = false
+            try? await Task.sleep(for: .seconds(3))
+            waited = true
+        }
     }
 }

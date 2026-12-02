@@ -43,11 +43,18 @@ public struct ApprovalRequest: Identifiable, Sendable, Equatable {
     public let command: String
     public let context: String?
     public let canApprove: Bool
+    /// For a request raised inside a subagent: the listed thread that started it. `threadId` stays the
+    /// subagent's own, because that is where the response goes.
+    public let parentThreadId: String?
+    /// The subagent's own title, when the request came from one.
+    public let subagentName: String?
 
     public init(
         id: String, threadId: String, sessionName: String, toolName: String, command: String,
-        context: String? = nil, canApprove: Bool = true
+        context: String? = nil, canApprove: Bool = true, parentThreadId: String? = nil, subagentName: String? = nil
     ) {
+        self.parentThreadId = parentThreadId
+        self.subagentName = subagentName
         self.id = id
         self.threadId = threadId
         self.sessionName = sessionName
@@ -56,6 +63,12 @@ public struct ApprovalRequest: Identifiable, Sendable, Equatable {
         self.context = context
         self.canApprove = canApprove
     }
+}
+
+public extension ApprovalRequest {
+    /// The session whose row and card this request belongs on: the parent for a subagent's request.
+    var sessionThreadId: String { parentThreadId ?? threadId }
+    func concerns(_ threadID: String?) -> Bool { threadID != nil && (threadId == threadID || sessionThreadId == threadID) }
 }
 
 public struct SessionDiff: Sendable, Equatable {
@@ -129,6 +142,19 @@ public struct SessionSummary: Identifiable, Sendable, Equatable {
     }
 }
 
+/// A subagent's thread opened from its parent's timeline.
+public struct OpenSubagent: Sendable, Equatable {
+    public let info: SubagentInfo
+    public let parentThreadID: String
+    public let parentTitle: String
+
+    public init(info: SubagentInfo, parentThreadID: String, parentTitle: String) {
+        self.info = info
+        self.parentThreadID = parentThreadID
+        self.parentTitle = parentTitle
+    }
+}
+
 public struct StateSnapshot: Sendable, Equatable {
     public enum VoiceMode: Sendable {
         case listening
@@ -138,6 +164,8 @@ public struct StateSnapshot: Sendable, Equatable {
     public internal(set) var sessions: [SessionSummary] = []
     public internal(set) var projects: [ThreadProject] = []
     public internal(set) var openThreadID: String?
+    /// Set while `openThreadID` is a subagent's thread reached from its parent.
+    public internal(set) var openSubagent: OpenSubagent?
     public internal(set) var conversation: ThreadConversation?
     public internal(set) var conversationUnavailable = false
     public internal(set) var panelTab: PanelTab = .sessions
@@ -264,7 +292,19 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
         next.panelTab = tab
         next.workspaceOpen = true
         next.hoverSuppressed = false
+    case .openSubagent(let subagent):
+        guard let child = subagent.info.childThreadId else { return state }
+        if next.openThreadID != child {
+            next.conversation = nil
+            next.conversationUnavailable = false
+        }
+        next.openThreadID = child
+        next.openSubagent = subagent
+        next.panelTab = .thread
+        next.workspaceOpen = true
+        next.hoverSuppressed = false
     case .openThread(let id):
+        next.openSubagent = nil
         if next.openThreadID != id {
             next.conversation = nil
             next.conversationUnavailable = false
@@ -274,6 +314,7 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
         next.workspaceOpen = true
         next.hoverSuppressed = false
     case .collapsePanel:
+        next.openSubagent = nil
         next.workspaceOpen = false
         next.showsSessions = false
         next.panelTab = .sessions
@@ -307,14 +348,15 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
     case .sessionRemoved(let sessionId):
         next.previousResolution[sessionId] = nil
         next.sessions.removeAll { $0.id == sessionId }
+        if next.openSubagent?.parentThreadID == sessionId { next.openSubagent = nil }
         if next.openThreadID == sessionId {
             next.openThreadID = nil
             next.conversation = nil
             next.conversationUnavailable = false
             if next.panelTab == .thread { next.panelTab = .sessions }
         }
-        next.pendingApprovals.removeAll { $0.threadId == sessionId }
-        next.pendingUserInputs.removeAll { $0.threadId == sessionId }
+        next.pendingApprovals.removeAll { $0.concerns(sessionId) }
+        next.pendingUserInputs.removeAll { $0.concerns(sessionId) }
         if next.pendingUserInputs.isEmpty { next.userInputError = nil }
         if next.completedSessionID == sessionId { next.completedSessionID = nil }
         if next.failedSessionID == sessionId { next.failedSessionID = nil }

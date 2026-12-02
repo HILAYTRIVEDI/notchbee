@@ -140,12 +140,14 @@ public enum TimelineRow: Identifiable, Equatable, Sendable {
     case error(ConversationEntry)
     case approval(ConversationEntry)
     case notice(ConversationEntry)
+    case subagents(SubagentGroup)
 
     public var id: String {
         switch self {
         case .message(let entry), .plan(let entry), .todo(let entry), .error(let entry), .approval(let entry),
              .notice(let entry): entry.id
         case .work(let group): "work:" + group.id
+        case .subagents(let group): "subagents:" + group.id
         }
     }
 }
@@ -183,8 +185,10 @@ public enum ConversationTimeline {
         var starts: [Int] = []
         var pending: [ConversationEntry] = []
         var pendingStart = start
+        var subagents: [ConversationEntry] = []
+        var subagentStart = start
 
-        func flush() {
+        func flushWork() {
             guard let first = pending.first, let last = pending.last else { return }
             rows.append(.work(TimelineWorkGroup(
                 id: first.id, entries: pending, isActive: false, startTimestamp: first.timestamp,
@@ -194,13 +198,34 @@ public enum ConversationTimeline {
             pending.removeAll()
         }
 
+        func flushSubagents() {
+            guard let first = subagents.first else { return }
+            rows.append(.subagents(SubagentGroup(id: first.id, entries: subagents)))
+            starts.append(subagentStart)
+            subagents.removeAll()
+        }
+
+        func flush() {
+            flushWork()
+            flushSubagents()
+        }
+
         guard start < entries.count else { return ([], []) }
         for index in start..<entries.count {
             let entry = entries[index]
             switch entry.kind {
             case .activity, .reasoning, .tool:
+                flushSubagents()
                 if pending.isEmpty { pendingStart = index }
                 pending.append(entry)
+            case .subagent:
+                flushWork()
+                // Only consecutive subagents from one turn share a row.
+                if let last = subagents.last, last.detail?.subagent?.turnID != entry.detail?.subagent?.turnID {
+                    flushSubagents()
+                }
+                if subagents.isEmpty { subagentStart = index }
+                subagents.append(entry)
             case .notice:
                 flush(); rows.append(.notice(entry)); starts.append(index)
             case .user, .assistant, .system:

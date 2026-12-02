@@ -207,6 +207,8 @@ public struct ConversationDetail: Equatable, Sendable {
     public var failed = false
     /// Provider tool name for `.other` tools (for example `Task` or `mcp__browser__click`).
     public var toolName: String?
+    /// Set on `.subagent` entries.
+    public var subagent: SubagentInfo?
 
     public init(tool: Tool = .other, title: String = "", toolName: String? = nil, output: String? = nil, exitCode: Int? = nil,
                 additions: Int? = nil, deletions: Int? = nil, diff: String? = nil, files: [FileChange] = [],
@@ -239,6 +241,7 @@ public struct ConversationEntry: Identifiable, Sendable, Equatable {
         case approval = "Approval"
         case error = "Error"
         case notice = "Notice"
+        case subagent = "Subagent"
 
         /// Entries that belong to a turn's folded work log.
         public var isWork: Bool {

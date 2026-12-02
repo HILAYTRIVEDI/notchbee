@@ -69,6 +69,7 @@ extension ThreadTimeline {
             // A streaming reply with text, or an empty one that already says "Thinking…".
             return !entry.streaming
         case .work?: return false
+        case .subagents(let group)?: return !group.isRunning
         default: return true
         }
     }
@@ -137,7 +138,255 @@ private struct TimelineRowView: View, Equatable {
         case .error(let entry): ErrorBannerView(entry: entry)
         case .approval(let entry): ApprovalRecordView(entry: entry)
         case .notice(let entry): NoticeDivider(text: entry.text)
+        case .subagents(let group): SubagentGroupView(group: group)
         }
+    }
+}
+
+// MARK: Subagents
+
+extension EnvironmentValues {
+    /// Opens a subagent's own thread. `nil` where drilling in is not possible, such as inside a subagent.
+    @Entry var openSubagent: ((SubagentInfo) -> Void)? = nil
+}
+
+/// Which subagent groups and rows are expanded. Held outside the views so a lazily recycled row, or a trip
+/// into a subagent's thread and back, keeps its state.
+@MainActor @Observable
+final class SubagentUIState {
+    static let shared = SubagentUIState()
+    var groups: Set<String> = []
+    var rows: Set<String> = []
+
+    func toggleGroup(_ id: String) { if !groups.insert(id).inserted { groups.remove(id) } }
+    func toggleRow(_ id: String) { if !rows.insert(id).inserted { rows.remove(id) } }
+}
+
+extension SubagentStatus {
+    var color: Color {
+        switch self {
+        case .running: .cyan
+        case .done: T3.success
+        case .failed: T3.error
+        case .stopped: T3.faint
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .running: "Running"
+        case .done: "Done"
+        case .failed: "Failed"
+        case .stopped: "Stopped"
+        }
+    }
+}
+
+/// The session-row status dot: pulses while running.
+struct SubagentStatusDot: View {
+    let status: SubagentStatus
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(status.color)
+            .symbolEffect(.pulse, options: .repeating, isActive: status == .running && !reduceMotion)
+            .frame(width: 12)
+            .accessibilityLabel(status.label)
+    }
+}
+
+private struct SubagentGroupView: View {
+    let group: SubagentGroup
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let ui = SubagentUIState.shared
+
+    private var expanded: Bool { ui.groups.contains(group.id) }
+
+    private var tint: Color {
+        group.isRunning ? .cyan : group.failed > 0 ? T3.error : T3.muted
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { ui.toggleGroup(group.id) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .frame(width: 12)
+                    Image(systemName: "person.2").font(.system(size: 11, weight: .medium)).frame(width: 14)
+                    Text(group.title).font(.system(size: T3.small + 0.5)).monospacedDigit()
+                    Text("·").foregroundStyle(T3.faint)
+                    Text(group.statusText)
+                        .font(.system(size: T3.caption + 0.5, weight: .medium))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if group.isRunning { SubagentStatusDot(status: .running) }
+                }
+                .foregroundStyle(T3.muted)
+                .padding(.horizontal, 4)
+                .frame(height: 26)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .hoverPlate(radius: 6)
+            }
+            .buttonStyle(.plain).clickableCursor()
+            .accessibilityLabel("\(group.title), \(group.statusText)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(group.items) { info in
+                        SubagentRowView(info: info)
+                    }
+                }
+                .padding(.leading, 8)
+                .padding(.top, 2)
+                .transition(.opacity)
+            }
+        }
+        .padding(.bottom, 4)
+        .overlay(alignment: .bottom) { Rectangle().fill(T3.border).frame(height: 1) }
+    }
+}
+
+private struct SubagentRowView: View {
+    let info: SubagentInfo
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openSubagent) private var openSubagent
+    private let ui = SubagentUIState.shared
+
+    private var detailOpen: Bool { ui.rows.contains(info.id) }
+    private var canDrillIn: Bool { info.childThreadId != nil && openSubagent != nil }
+
+    private var provider: String? {
+        if !info.providerInstanceId.isEmpty { return ProviderBrand.label(instanceID: info.providerInstanceId) }
+        return info.driver.isEmpty ? nil : ProviderBrand.label(driver: info.driver)
+    }
+
+    private func toggleDetail() {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { ui.toggleRow(info.id) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 0) {
+                Button {
+                    if canDrillIn { openSubagent?(info) } else if info.hasBody { toggleDetail() }
+                } label: {
+                    HStack(spacing: 7) {
+                        SubagentStatusDot(status: info.status)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: info.firstPromptLine.isEmpty ? "Subagent" : info.firstPromptLine)
+                                .font(.system(size: T3.small))
+                                .foregroundStyle(T3.foreground.opacity(0.92))
+                                .lineLimit(1).truncationMode(.tail)
+                            if let provider {
+                                Text(verbatim: provider).font(.system(size: T3.micro + 0.5)).foregroundStyle(T3.faint)
+                            }
+                            if info.status == .running, let progress = info.progress, !progress.isEmpty {
+                                Text(verbatim: progress.split(whereSeparator: \.isNewline).last.map(String.init) ?? progress)
+                                    .font(.system(size: T3.caption)).foregroundStyle(T3.muted)
+                                    .lineLimit(1).truncationMode(.tail)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        ElapsedText(info: info)
+                        if canDrillIn {
+                            Image(systemName: "arrow.up.right").font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(T3.faint)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 28)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .hoverPlate(radius: 6)
+                }
+                .buttonStyle(.plain).clickableCursor()
+                .help(canDrillIn ? "Open subagent" : "")
+                .accessibilityLabel("\(info.firstPromptLine), \(info.status.label)")
+                .accessibilityHint(canDrillIn ? "Opens the subagent's thread" : "")
+
+                if canDrillIn, info.hasBody {
+                    Button(action: toggleDetail) {
+                        Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold))
+                            .rotationEffect(.degrees(detailOpen ? 90 : 0))
+                            .foregroundStyle(T3.faint)
+                            .frame(width: 24, height: 28)
+                            .contentShape(Rectangle())
+                            .hoverPlate(radius: 6)
+                    }
+                    .buttonStyle(.plain).clickableCursor()
+                    .help(detailOpen ? "Hide details" : "Show details")
+                    .accessibilityLabel(detailOpen ? "Hide details" : "Show details")
+                }
+            }
+            if detailOpen {
+                SubagentDetailCard(info: info).padding(.leading, 23).padding(.trailing, 4).padding(.bottom, 4)
+            }
+        }
+    }
+}
+
+private struct ElapsedText: View {
+    let info: SubagentInfo
+
+    var body: some View {
+        if info.status == .running {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                text(info.elapsed(now: context.date))
+            }
+        } else {
+            text(info.elapsed())
+        }
+    }
+
+    @ViewBuilder private func text(_ elapsed: TimeInterval?) -> some View {
+        if let elapsed {
+            Text(TimelineFormat.duration(elapsed)).font(.system(size: T3.caption).monospacedDigit()).foregroundStyle(T3.faint)
+        }
+    }
+}
+
+/// A subagent's prompt, and its result (or live progress): the inline view when it has no thread to open.
+struct SubagentDetailCard: View {
+    let info: SubagentInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !info.prompt.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Prompt").font(.system(size: T3.micro + 0.5, weight: .semibold)).foregroundStyle(T3.faint)
+                    Text(verbatim: info.prompt.count > 1_200 ? String(info.prompt.prefix(1_200)) + "…" : info.prompt)
+                        .font(.system(size: T3.small)).foregroundStyle(T3.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            if let result = info.result, !result.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Result").font(.system(size: T3.micro + 0.5, weight: .semibold)).foregroundStyle(T3.faint)
+                    MarkdownMessageView(id: "subagent-result:" + info.id, content: result, size: T3.small + 0.5)
+                }
+            } else if let progress = info.progress, !progress.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Progress").font(.system(size: T3.micro + 0.5, weight: .semibold)).foregroundStyle(T3.faint)
+                    Text(verbatim: progress).font(.system(size: T3.small)).foregroundStyle(T3.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            } else if info.status == .running {
+                Text("Working…").font(.system(size: T3.small)).foregroundStyle(T3.faint)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(T3.fill, in: RoundedRectangle(cornerRadius: T3.radius))
+        .overlay(RoundedRectangle(cornerRadius: T3.radius).strokeBorder(T3.border, lineWidth: 1))
     }
 }
 
