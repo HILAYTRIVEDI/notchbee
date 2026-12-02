@@ -283,3 +283,42 @@ describe("error mapping", () => {
     expect(mapProcessFailure("osascript", "x".repeat(5_000), 1).length).toBeLessThan(500);
   });
 });
+
+describe("hidden characters", () => {
+  const hidden = ["a\u202Eb", "a\u200Bb", "a\uFEFFb", "a\u0007b", "a\rb", "a\u001Bb"];
+  test("rejected in every free-text field", () => {
+    for (const value of hidden) {
+      expect(() => planAppleScript({ script: value })).toThrow(MacActionInvalid);
+      expect(() => planBuiltin("clipboard_set", { text: value })).toThrow(MacActionInvalid);
+      expect(() => planBuiltin("notify", { title: value, body: "x" })).toThrow(MacActionInvalid);
+      expect(() => planBuiltin("notify", { title: "x", body: value })).toThrow(MacActionInvalid);
+      expect(() => planBuiltin("reveal_in_finder", { path: `/tmp/${value}` })).toThrow(
+        MacActionInvalid,
+      );
+      expect(() => planBuiltin("open_url", { url: `https://example.com/${value}` })).toThrow(
+        MacActionInvalid,
+      );
+      expect(() => planBuiltin("open_app", { name: value })).toThrow(MacActionInvalid);
+      expect(() =>
+        planShortcutRun(config({ shortcuts: ["A"] }), { name: "A", input: value }),
+      ).toThrow(MacActionInvalid);
+    }
+  });
+  test("newlines and tabs stay allowed", () => {
+    expect(() => planAppleScript({ script: "line one\n\tline two" })).not.toThrow();
+    expect(() => planBuiltin("clipboard_set", { text: "a\nb\tc" })).not.toThrow();
+  });
+});
+
+describe("mailto line breaks", () => {
+  const open = (url: string) => planBuiltin("open_url", { url });
+  test("subjects with encoded or raw CR/LF are rejected", () => {
+    for (const subject of ["a%0d%0aBcc:x@y.z", "a%0Ab", "a%0DB", "a%0aB"]) {
+      expect(() => open(`mailto:a@b.co?subject=${subject}`)).toThrow(MacActionInvalid);
+    }
+    expect(() => open("mailto:a@b.co?subject=a\nb")).not.toThrow();
+  });
+  test("a plain subject and a body with newlines are allowed", () => {
+    expect(() => open("mailto:a@b.co?subject=Hello%20there&body=one%0Atwo%0D%0Athree")).not.toThrow();
+  });
+});

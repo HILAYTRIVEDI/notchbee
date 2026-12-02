@@ -98,10 +98,20 @@ const invalid = (message: string): never => {
 };
 
 const MAX_PARAM_CHARS = 10_000;
+/**
+ * Format characters (bidi overrides, zero-width marks, BOM) and control characters other than
+ * newline and tab. They can make a card show something other than what runs.
+ */
+export const HIDDEN_CHARACTERS = /[\p{Cf}]|(?![\n\t])[\p{Cc}]/u;
 const text = (value: unknown, field: string, options?: { readonly allowEmpty?: boolean }) => {
   if (typeof value !== "string") return invalid(`${field} must be a string.`);
   if (value.length > MAX_PARAM_CHARS) return invalid(`${field} is too long.`);
   if (value.includes("\0")) return invalid(`${field} must not contain NUL characters.`);
+  if (HIDDEN_CHARACTERS.test(value)) {
+    return invalid(
+      `${field} must not contain hidden or invisible control characters (bidirectional or format controls).`,
+    );
+  }
   if (!options?.allowEmpty && value.trim() === "") return invalid(`${field} must not be empty.`);
   return value;
 };
@@ -135,6 +145,12 @@ export const sanitizeMailto = (parsed: URL): string => {
     key = key.trim().toLowerCase();
     if (key === "attach" || key === "attachment") {
       return invalid("mailto links with an attach parameter are not allowed.");
+    }
+    if (key === "subject") {
+      const value = pair.slice(rawKey.length + 1);
+      if (/%0[da]|[\r\n]/i.test(value)) {
+        return invalid("mailto subjects must not contain line breaks.");
+      }
     }
     if (key === "subject" || key === "body") kept.push(pair);
   }

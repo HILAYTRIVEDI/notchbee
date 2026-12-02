@@ -22,7 +22,7 @@ public enum ThreadNotificationKind: String, CaseIterable, Sendable {
         guard let request else { return "\(subject) needs approval" }
         // A Mac action's payload never goes in a banner: it is long, exact, and must be read in the notch.
         if let mac = request.macAction {
-            return "\(subject) wants to run a Mac action (\(clip(mac.label.split(whereSeparator: \.isWhitespace).joined(separator: " "), to: 32))). Review it in the notch."
+            return "\(subject) wants to run a Mac action (\(clip(mac.label.revealingHiddenCharacters.split(whereSeparator: \.isWhitespace).joined(separator: " "), to: 32))). Review it in the notch."
         }
         let tool = clip(request.toolName.split(whereSeparator: \.isWhitespace).joined(separator: " "), to: 32)
         let trimmed = request.command.trimmingCharacters(in: .whitespacesAndNewlines)

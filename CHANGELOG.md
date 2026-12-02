@@ -20,9 +20,9 @@ Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semve
 
 ### Fixed
 
-- Hovering clickable areas showed a text cursor instead of the pointing hand. Every clickable element now shows the pointing hand, and text fields keep the text cursor.
+- Hovering clickable areas showed a text cursor instead of the pointing hand. Buttons, rows and chips now show the pointing hand, and text fields keep the text cursor.
 - Dragging a file from Finder to the composer no longer closes the notch when the drag starts outside it. It closes on release, and only after a plain click.
-- Opening Settings or the update window closes the open notch.
+- Opening Settings or the update window closes the open notch, even while the pointer is still on it.
 - A session no longer stays "running" because of a subagent the engine never closed, or one left over from before the engine restarted.
 - The context block that seeds a promoted agent is hidden only on its first message.
 - Sessions with many agents stay fast when the list refreshes.

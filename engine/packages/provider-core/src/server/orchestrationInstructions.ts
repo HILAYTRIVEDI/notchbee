@@ -45,7 +45,7 @@ export const subagentSessionInstructions = (mode: SubagentMode): string =>
 export const T3_CODE_MAC_ACTIONS_INSTRUCTIONS = `## ${productName} Mac actions
 
 The \`mac_*\` tools act on the user's Mac. Each call shows the user an approval card. Use them instead of saying something is impossible, and always pass a short \`reason\`.
-- Email: \`mac_open_url\` with a Gmail compose link, \`https://mail.google.com/mail/?view=cm&fs=1&su=<subject>&body=<body>\` (URL-encoded), for Gmail users, or \`mailto:<address>?subject=...&body=...\` for the default mail app. Only subject and body survive in a mailto.
+- Email: \`mac_open_url\` with a Gmail compose link, \`https://mail.google.com/mail/?view=cm&fs=1&su=<subject>&body=<body>\` (URL-encoded), for Gmail users, or \`mailto:<address>?subject=...&body=...\` for the default mail app. Only subject and body survive in a mailto. Never put secrets, credentials, tokens or private file contents in a URL. For email, only use a Gmail compose link or mailto.
 - Keep the body reasonably short, since very long URLs can fail. For long text, also put it on the clipboard with \`mac_clipboard_set\` and say so.
 - Also: open a site or doc (\`mac_open_url\`), open an app (\`mac_open_app\`), reveal a file you made in Finder (\`mac_reveal_in_finder\`), set the clipboard for the user to paste, notify when a long task finishes (\`mac_notify\`).
 - They cannot read mail, calendars or web pages, or click inside apps.`;

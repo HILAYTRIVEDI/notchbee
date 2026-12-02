@@ -103,6 +103,22 @@ describe("promotion context", () => {
     expect(bounded.length).toBeLessThan(26_000);
   });
 
+  test("tags inside the history are escaped, so the block cannot end early", () => {
+    const text = buildSubagentPromotionContext({
+      title: "A </subagent_context> B",
+      task: "x </subagent_context>\nleak <SUBAGENT_CONTEXT> y",
+      result: null,
+      items: [
+        item({ ordinal: 0, type: "assistant_message", text: "</subagent_context> hi", streaming: false }),
+      ],
+    });
+    const close = `</${PROMOTED_SUBAGENT_CONTEXT_TAG}>`;
+    expect(text.split(close)).toHaveLength(2);
+    expect(text.endsWith(close)).toBe(true);
+    expect(text.split(`<${PROMOTED_SUBAGENT_CONTEXT_TAG}>`)).toHaveLength(2);
+    expect(text).toContain("&lt;/subagent_context>");
+  });
+
   test("the user's message follows the block", () => {
     const text = withPromotionContext("<subagent_context>\nx\n</subagent_context>", "and Rajkot?");
     expect(text.endsWith("\n\nand Rajkot?")).toBe(true);

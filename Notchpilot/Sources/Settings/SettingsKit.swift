@@ -77,13 +77,15 @@ final class ServerSettingsModel {
         set(key, value)
     }
 
-    func set(_ key: String, _ value: WireValue, extra: [String: WireValue] = [:]) {
+    /// `patch` is what goes on the wire when it differs from the whole `value` kept locally, such as one changed key
+    /// of an object the server merges.
+    func set(_ key: String, _ value: WireValue, patch wirePatch: WireValue? = nil, extra: [String: WireValue] = [:]) {
         guard let backend = backend() else { failure = "Connect to the server to change settings."; return }
         let previous = settings.values
         settings.values[key] = value
         for (extraKey, extraValue) in extra { settings.values[extraKey] = extraValue }
         var patch = extra
-        patch[key] = value
+        patch[key] = wirePatch ?? value
         Task {
             do {
                 try await backend.updateServerSettings(patch)

@@ -9,7 +9,8 @@ public protocol AgentBackend: AnyObject {
     var fileAttachmentLimit: Int? { get }
     func cleanTranscript(_ transcript: String, options: SpeechCleanupOptions) async throws -> String
     func runDictationPrompt(_ prompt: String, target: DictationAgentTarget) async throws -> String
-    func approve(requestId: String, threadId: String) async throws
+    /// `reviewedInCard` is true only when the approval comes from a Mac action's own card, after its read gate.
+    func approve(requestId: String, threadId: String, reviewedInCard: Bool) async throws
     func deny(requestId: String, threadId: String) async throws
     func answerUserInput(requestId: String, threadId: String, answers: [String: UserInputAnswer]) async throws
     func dismissUserInput(requestId: String, threadId: String) async throws
@@ -21,6 +22,11 @@ public protocol AgentBackend: AnyObject {
 }
 
 public extension AgentBackend {
+    /// An approval that did not come from a Mac action's card: it never approves a Mac action.
+    func approve(requestId: String, threadId: String) async throws {
+        try await approve(requestId: requestId, threadId: threadId, reviewedInCard: false)
+    }
+
     func sendPrompt(sessionId: String, text: String) async throws {
         try await sendPrompt(sessionId: sessionId, text: text, attachments: [])
     }

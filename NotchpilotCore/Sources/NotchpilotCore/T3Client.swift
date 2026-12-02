@@ -318,8 +318,8 @@ public final class T3Client: AgentBackend {
         }
     }
 
-    public func approve(requestId: String, threadId: String) async throws {
-        try await respond(requestId: requestId, threadId: threadId, decision: "accept")
+    public func approve(requestId: String, threadId: String, reviewedInCard: Bool) async throws {
+        try await respond(requestId: requestId, threadId: threadId, decision: "accept", reviewedInCard: reviewedInCard)
     }
 
     public func deny(requestId: String, threadId: String) async throws {
@@ -348,10 +348,10 @@ public final class T3Client: AgentBackend {
         }
     }
 
-    private func respond(requestId: String, threadId: String, decision: String) async throws {
+    private func respond(requestId: String, threadId: String, decision: String, reviewedInCard: Bool = false) async throws {
         let connection = try requireConnection()
         guard let request = projection.details[threadId]?.advertised[requestId],
-              decision != "accept" || request.canApprove else { return }
+              decision != "accept" || request.permitsApproval(reviewedInCard: reviewedInCard) else { return }
         do {
             try await connection.call("orchestration.dispatchCommand", Respond(
                 threadId: threadId, requestId: requestId, decision: decision

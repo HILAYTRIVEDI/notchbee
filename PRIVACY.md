@@ -6,7 +6,7 @@ When you run a session, providers and agents you configure may receive prompts, 
 
 The Core ML dictation models download from Hugging Face and run on your Mac. If Apple Speech is used as a fallback, macOS may download an Apple-managed speech asset. Sending a transcript as a prompt or asking a provider to clean up or process dictation shares that text with the selected provider. Optional cloud speech supported by the engine sends audio to the configured speech service when used.
 
-Mac actions run only after you approve each one in the notch. An approved action can send clipboard text, the paths of your Finder selection, or the front app's name and window title to the AI provider of the session that asked, because the result goes back to that agent. Nothing is sent anywhere else, and Notchbee itself sends nothing.
+Mac actions run only after you approve each one in the notch. An approved action sends its result to the AI provider of the session that asked, because the result goes back to that agent. That can include clipboard text, Finder paths, window titles, and the output of a Shortcut or AppleScript. Nothing is sent anywhere else, and Notchbee itself sends nothing.
 
 Notchbee uses its bundled engine and keeps its data separate from T3 Code. The Claude and Cursor SDKs download from `registry.npmjs.org` only after you review the named package, vendor terms and version and choose to install. The engine verifies the pinned SHA-512 hashes and extracts the packages into its private data directory without running install scripts.
 

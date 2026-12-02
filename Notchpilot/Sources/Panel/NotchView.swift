@@ -13,6 +13,8 @@ struct NotchView: View {
     let present: (CGPath, Bool) -> Void
     let updateShortcuts: () -> Void
     let respond: (ApprovalRequest, ApprovalDecision) -> Void
+    /// Approves a Mac action from its own card, after the card's read gate allowed it.
+    let approveReviewed: (ApprovalRequest) -> Void
     let answerInput: (UserInputRequest, [String: UserInputAnswer]) -> Void
     let dismissInput: (UserInputRequest) -> Void
     let backend: () -> (any AgentBackend)?
@@ -758,6 +760,12 @@ struct NotchView: View {
         }
     }
 
+    /// How much of the content height the approvals footer may take. A Mac action card needs far more than a
+    /// plain approval, so it gets the larger share, like a question.
+    private var footerCapFraction: CGFloat {
+        userInputs.isEmpty && !approvals.contains(where: { $0.macAction != nil }) ? 0.24 : 0.6
+    }
+
     @ViewBuilder
     private var footer: some View {
         if let status = voice.anywhere.status {
@@ -775,7 +783,7 @@ struct NotchView: View {
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { approvalHeight = $0 }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(approvalHeight, layout.maxContentHeight * (userInputs.isEmpty ? 0.24 : 0.6)))
+                    .frame(height: min(approvalHeight, layout.maxContentHeight * footerCapFraction))
                     .padding(.bottom, 5)
                 }
                 if let session, !session.isArchived, managing == nil {
@@ -1212,9 +1220,12 @@ struct NotchView: View {
                         request: request, action: mac,
                         sessionLine: request.subagentName.map { isThread ? "Subagent · \($0)" : "\(request.sessionName) · Subagent \($0)" }
                             ?? (isThread ? nil : request.sessionName),
-                        canApprove: connected && scriptGate.canApprove(request),
-                        markReviewed: { scriptGate.markReviewed(request.id) },
-                        respond: { respond(request, $0) }
+                        connected: connected,
+                        // The footer takes 0.6 of the content height; the rest of the card is about 150pt.
+                        maxBlockHeight: layout.maxContentHeight * 0.6 - 150,
+                        gate: $scriptGate,
+                        deny: { respond(request, .declined) },
+                        approve: { approveReviewed(request) }
                     )
                     .disabled(!connected)
                     .id(request.id)
@@ -1265,6 +1276,7 @@ struct NotchView: View {
                 }
             }
         }
+        .onChange(of: approvals.map(\.id)) { _, ids in scriptGate.prune(keeping: ids) }
     }
 
     private var userInputCards: some View {

@@ -35,6 +35,25 @@ public enum AgentConnection: Sendable, Equatable {
     case connected
 }
 
+public extension String {
+    /// The text with bidirectional and other format controls, and control characters other than newline and tab,
+    /// written out as `\u{202E}` so a card can never show something other than what will run. The engine
+    /// refuses such values; this is the second line of defence.
+    var revealingHiddenCharacters: String {
+        var result = ""
+        result.reserveCapacity(utf8.count)
+        for scalar in unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .format, .control where scalar != "\n" && scalar != "\t":
+                result += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+}
+
 /// One exact value a Mac action will run with. Shown verbatim: never abbreviated, never rebranded.
 public struct MacActionField: Sendable, Equatable, Decodable {
     public let label: String
@@ -44,6 +63,9 @@ public struct MacActionField: Sendable, Equatable, Decodable {
         self.label = label
         self.value = value
     }
+
+    /// What the card shows: `value`, with any hidden characters made visible.
+    public var displayValue: String { value.revealingHiddenCharacters }
 }
 
 /// What the engine says an approved Mac action will do. Its presence on an approval marks it as a Mac action.
@@ -64,28 +86,67 @@ public struct MacActionApproval: Sendable, Equatable, Decodable {
 
     private enum CodingKeys: String, CodingKey { case label, payload, reason, isRawScript }
 
+    /// Fails closed: a missing or malformed `label` or `payload`, or a malformed `isRawScript`, throws, so the whole
+    /// `macAction` is nil and the request cannot be approved. A missing `isRawScript` means a raw script.
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         label = try fields.decode(String.self, forKey: .label)
-        payload = (try? fields.decodeIfPresent([MacActionField].self, forKey: .payload)) ?? []
+        payload = try fields.decode([MacActionField].self, forKey: .payload)
         reason = (try? fields.decodeIfPresent(String.self, forKey: .reason)).flatMap { $0 }
-        isRawScript = (try? fields.decodeIfPresent(Bool.self, forKey: .isRawScript)) == true
+        isRawScript = try fields.decodeIfPresent(Bool.self, forKey: .isRawScript) ?? true
     }
 }
 
-/// Which raw scripts the user has read to the end (or opened in full). Approve stays off until then.
+/// Whether a raw script has been read, per request id. Approve stays off for a raw script until its block has been
+/// scrolled to the end (or fits in its block) and it has been on screen for `minimumOnScreen`. Opening the full
+/// script does not count as reading it.
 public struct ScriptReviewGate: Sendable, Equatable {
-    public private(set) var reviewed: Set<String> = []
+    /// How long a raw script's card must have been on screen before Approve can turn on.
+    public static let minimumOnScreen: TimeInterval = 1.0
+    /// Slack, in points, for fractional scroll positions.
+    private static let endTolerance = 2.0
+
+    private var shownSince: [String: Date] = [:]
+    private var atEnd: Set<String> = []
 
     public init() {}
 
-    public mutating func markReviewed(_ requestID: String) { reviewed.insert(requestID) }
-    public mutating func forget(_ requestID: String) { reviewed.remove(requestID) }
+    /// The card for `requestID` is on screen. Only the first call counts until `disappeared`.
+    public mutating func appeared(_ requestID: String, at now: Date = .now) {
+        if shownSince[requestID] == nil { shownSince[requestID] = now }
+    }
 
-    public func canApprove(_ request: ApprovalRequest) -> Bool {
+    /// The card left the screen: its on-screen time starts over.
+    public mutating func disappeared(_ requestID: String) { shownSince[requestID] = nil }
+
+    /// The script block's measurements. A block that fits (content no taller than the container) counts as read.
+    /// A zero-sized layout never does: both heights must be positive.
+    public mutating func reportScroll(_ requestID: String, contentHeight: Double, containerHeight: Double, offset: Double) {
+        let reachedEnd = containerHeight > 0 && contentHeight > 0
+            && (contentHeight <= containerHeight + Self.endTolerance
+                || offset + containerHeight >= contentHeight - Self.endTolerance)
+        if reachedEnd { atEnd.insert(requestID) } else { atEnd.remove(requestID) }
+    }
+
+    public mutating func forget(_ requestID: String) {
+        shownSince[requestID] = nil
+        atEnd.remove(requestID)
+    }
+
+    /// Drops everything for requests that are no longer pending.
+    public mutating func prune(keeping requestIDs: some Sequence<String>) {
+        let keep = Set(requestIDs)
+        shownSince = shownSince.filter { keep.contains($0.key) }
+        atEnd = atEnd.filter { keep.contains($0) }
+    }
+
+    public func hasReachedEnd(_ requestID: String) -> Bool { atEnd.contains(requestID) }
+
+    public func canApprove(_ request: ApprovalRequest, now: Date = .now) -> Bool {
         guard request.canApprove else { return false }
         guard request.macAction?.isRawScript == true else { return true }
-        return reviewed.contains(request.id)
+        guard atEnd.contains(request.id), let since = shownSince[request.id] else { return false }
+        return now.timeIntervalSince(since) >= Self.minimumOnScreen
     }
 }
 
@@ -129,6 +190,9 @@ public extension ApprovalRequest {
     /// Whether the macOS banner or ⌘↵ may approve this request. Mac actions are approved only from the notch,
     /// where the full payload is on screen.
     var canApproveOutsideNotch: Bool { canApprove && macAction == nil }
+    /// The last check before an approval is sent. A Mac action goes only when it comes from its card, which sets
+    /// `reviewedInCard` after the card's own gate (the raw-script read) has passed.
+    func permitsApproval(reviewedInCard: Bool) -> Bool { canApprove && (macAction == nil || reviewedInCard) }
     func concerns(_ threadID: String?) -> Bool { threadID != nil && (threadId == threadID || sessionThreadId == threadID) }
 }
 

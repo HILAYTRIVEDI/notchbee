@@ -19,6 +19,8 @@ interface World {
   decision: string | undefined;
   runningRun: string | undefined;
   readonly written: Array<OrchestrationV2DomainEvent>;
+  /** Parent of each thread, for the root-thread cooldown. */
+  readonly parents: Record<string, string>;
 }
 
 const makeLayer = (world: World, options?: { readonly denyCooldownMs?: number }) => {
@@ -46,6 +48,8 @@ const makeLayer = (world: World, options?: { readonly denyCooldownMs?: number })
               providerTurn: { id: "provider-turn-1" },
             },
       ),
+    getThread: (id: string) =>
+      Effect.succeed({ id, lineage: { parentThreadId: world.parents[id] ?? null } }),
     getNextTurnItemOrdinal: () => Effect.succeed(7),
     getRuntimeRequest: (_thread: unknown, id: RuntimeRequestId) =>
       Effect.succeed({ id, status: world.status, decision: world.decision }),
@@ -77,6 +81,7 @@ const newWorld = (): World => ({
   decision: undefined,
   runningRun: "run-1",
   written: [],
+  parents: {},
 });
 
 const withService = <A>(
@@ -320,6 +325,77 @@ describe("MacActionApproval", () => {
           yield* Effect.sleep("30 millis");
           expect(again.pollUnsafe()).toBeUndefined();
           yield* Fiber.interrupt(again);
+        }),
+      { denyCooldownMs: 250 },
+    );
+  });
+
+  test("a sixth pending card across threads is refused, even on a thread with room", async () => {
+    const world = newWorld();
+    await withService(world, (service) =>
+      Effect.gen(function* () {
+        const fibers = [];
+        // Two per thread over three threads: five in all.
+        for (const [index, name] of ["a", "a", "b", "b", "c"].entries()) {
+          fibers.push(
+            yield* Effect.forkChild(service.request({ ...ask, threadId: ThreadId.make(name) })),
+          );
+          yield* Effect.sleep("10 millis");
+          expect(fibers[index]!.pollUnsafe()).toBeUndefined();
+        }
+        yield* Effect.sleep("30 millis");
+        expect(yield* service.request({ ...ask, threadId: ThreadId.make("c") })).toEqual({
+          status: "denied",
+          reason: "too-many-pending",
+        });
+        expect(yield* service.request({ ...ask, threadId: ThreadId.make("d") })).toEqual({
+          status: "denied",
+          reason: "too-many-pending",
+        });
+        for (const fiber of fibers) yield* Fiber.interrupt(fiber);
+        // Slots come back once the cards are gone.
+        const again = yield* Effect.forkChild(
+          service.request({ ...ask, threadId: ThreadId.make("d") }),
+        );
+        yield* Effect.sleep("30 millis");
+        expect(again.pollUnsafe()).toBeUndefined();
+        yield* Fiber.interrupt(again);
+      }),
+    );
+  });
+
+  test("a denial cools down the root thread and its subagents, not unrelated threads", async () => {
+    const world = newWorld();
+    world.parents = { child: "root", grandchild: "child" };
+    await withService(
+      world,
+      (service) =>
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            service.request({ ...ask, threadId: ThreadId.make("grandchild") }),
+          );
+          yield* Effect.sleep("30 millis");
+          yield* service.resolve(requestFor(world).id, "decline");
+          expect(yield* Fiber.join(fiber)).toEqual({ status: "denied", reason: "declined" });
+          for (const name of ["root", "child", "grandchild"]) {
+            expect(yield* service.request({ ...ask, threadId: ThreadId.make(name) })).toEqual({
+              status: "denied",
+              reason: "cooling-down",
+            });
+          }
+          const other = yield* Effect.forkChild(
+            service.request({ ...ask, threadId: ThreadId.make("unrelated") }),
+          );
+          yield* Effect.sleep("30 millis");
+          expect(other.pollUnsafe()).toBeUndefined();
+          yield* Fiber.interrupt(other);
+          yield* Effect.sleep("300 millis");
+          const after = yield* Effect.forkChild(
+            service.request({ ...ask, threadId: ThreadId.make("child") }),
+          );
+          yield* Effect.sleep("30 millis");
+          expect(after.pollUnsafe()).toBeUndefined();
+          yield* Fiber.interrupt(after);
         }),
       { denyCooldownMs: 250 },
     );

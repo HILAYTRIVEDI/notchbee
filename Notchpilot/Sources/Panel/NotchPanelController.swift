@@ -14,6 +14,15 @@ final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { editor != nil || secureEditor != nil || selectingText }
     override var canBecomeMain: Bool { false }
 
+    /// Once the panel stops taking the mouse, nothing under it is hovered any more, so no clickable can keep
+    /// the pointing hand.
+    override var ignoresMouseEvents: Bool {
+        didSet {
+            guard ignoresMouseEvents, !oldValue else { return }
+            MainActor.assumeIsolated { ClickableRegistry.shared.reset() }
+        }
+    }
+
     /// The panel never activates the app, so the main menu's Edit items do not receive key equivalents.
     /// Route the standard editing shortcuts straight to the focused field.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -270,7 +279,7 @@ final class NotchPanelController {
                     guard let self, let window = object as? NSWindow, window !== self.panel,
                           !self.usagePopover.owns(window), !(window is NSPanel && window.level.rawValue >= NSWindow.Level.popUpMenu.rawValue)
                     else { return }
-                    self.collapseOnOutsidePress()
+                    self.collapseForOwnWindow()
                 }
             },
             center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
@@ -373,6 +382,9 @@ final class NotchPanelController {
                     updateShortcuts()
                 },
                 respond: { [weak self] request, decision in _ = self?.respond(to: request, decision: decision) },
+                approveReviewed: { [weak self] request in
+                    _ = self?.respond(to: request, decision: .accepted, reviewedInCard: true)
+                },
                 answerInput: { [weak self] request, answers in self?.answer(request, answers: answers) },
                 dismissInput: { [weak self] request in self?.answer(request, answers: nil) },
                 backend: { [weak self] in self?.backend },
@@ -644,12 +656,25 @@ final class NotchPanelController {
         var dragged = false
     }
 
-    private var canCollapseOnOutsidePress: Bool {
+    /// The guards every collapse by outside focus shares: a workspace is open and nothing modal (a picker, a menu,
+    /// voice) or the usage popover is in use.
+    private var canCollapseOnFocusLoss: Bool {
         let state = appState.panelSnapshot
-        return state.workspaceOpen && !pointerIsInside && !usagePopover.containsPointer
+        return state.workspaceOpen && !usagePopover.containsPointer
             && !choosingFolder && !menuTracking
             && state.voiceCommand == nil && state.voiceMode == nil
             && !voice.dictation.isActive && !voice.anywhere.isShowing
+    }
+
+    private var canCollapseOnOutsidePress: Bool { canCollapseOnFocusLoss && !pointerIsInside }
+
+    /// Another Notchbee window (Settings, the updater) became key. Opening one from the gear happens with the
+    /// pointer still on the notch, so unlike a press elsewhere this collapses with the pointer inside.
+    private func collapseForOwnWindow() {
+        guard canCollapseOnFocusLoss else { return }
+        exitTask?.cancel()
+        exitTask = nil
+        collapse()
     }
 
     /// A press in another app or on the desktop closes the open workspace. Presses inside the notch
@@ -662,6 +687,7 @@ final class NotchPanelController {
     }
 
     private func collapse() {
+        ClickableRegistry.shared.reset()
         usagePopover.close()
         panel.endEditing()
         voice.cancel()
@@ -695,10 +721,10 @@ final class NotchPanelController {
     }
 
     @discardableResult
-    private func respond(to request: ApprovalRequest, decision: ApprovalDecision) -> Bool {
+    private func respond(to request: ApprovalRequest, decision: ApprovalDecision, reviewedInCard: Bool = false) -> Bool {
         guard let backend, appState.panelSnapshot.connection == .connected,
               appState.panelSnapshot.pendingApprovals.contains(where: {
-                  $0 == request && (decision != .accepted || $0.canApprove)
+                  $0 == request && (decision != .accepted || $0.permitsApproval(reviewedInCard: reviewedInCard))
               }),
               submitting.insert(request.id).inserted else { return false }
         Task {
@@ -708,7 +734,7 @@ final class NotchPanelController {
             do {
                 switch decision {
                 case .accepted:
-                    try await backend.approve(requestId: request.id, threadId: request.threadId)
+                    try await backend.approve(requestId: request.id, threadId: request.threadId, reviewedInCard: reviewedInCard)
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 case .declined: try await backend.deny(requestId: request.id, threadId: request.threadId)
                 }

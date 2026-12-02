@@ -41,7 +41,9 @@ const WATCH_INTERVAL = Duration.seconds(1);
 
 /** At most this many Mac action cards wait on one thread. Further calls fail until one is answered. */
 export const MAC_ACTION_MAX_PENDING_PER_THREAD = 3;
-/** After the user denies a Mac action, the same thread cannot raise another for this long. */
+/** At most this many Mac action cards wait across all threads together. */
+export const MAC_ACTION_MAX_PENDING_GLOBAL = 5;
+/** After the user denies a Mac action, the same thread (and any subagent of its root thread) cannot raise another for this long. */
 export const MAC_ACTION_DENY_COOLDOWN_MS = 5_000;
 
 export interface MacActionApprovalRequest {
@@ -301,49 +303,76 @@ export const makeLayer = (options?: { readonly denyCooldownMs?: number }) => {
           : Deferred.succeed(pending, decision).pipe(Effect.as(true));
       });
 
-    // Per thread: cards waiting now, and when a denial's cooldown ends. The check and the count
+    // Per thread: cards waiting now. Per root thread: when a denial's cooldown ends, so a denial
+    // also cools down the thread's subagents (and the other way round). The check and the count
     // happen in one synchronous step, so concurrent calls cannot both take the last slot.
     const pendingByThread = new Map<ThreadId, number>();
+    let pendingTotal = 0;
     const cooldownUntil = new Map<ThreadId, number>();
 
-    const gated = (input: MacActionApprovalRequest): Effect.Effect<MacActionApprovalOutcome> =>
-      Effect.suspend(() => {
-        const now = Date.now();
-        const until = cooldownUntil.get(input.threadId);
-        if (until !== undefined) {
-          if (now < until) {
-            return Effect.succeed({ status: "denied", reason: "cooling-down" } as const);
-          }
-          cooldownUntil.delete(input.threadId);
+    /** Walks `lineage.parentThreadId` up to the root. A failed read ends the walk where it is. */
+    const rootThreadOf = (threadId: ThreadId): Effect.Effect<ThreadId> =>
+      Effect.gen(function* () {
+        const seen = new Set<ThreadId>([threadId]);
+        let current = threadId;
+        for (let depth = 0; depth < 32; depth++) {
+          const thread = yield* projections
+            .getThread(current)
+            .pipe(Effect.orElseSucceed(() => undefined));
+          const parent = thread?.lineage?.parentThreadId ?? null;
+          if (parent === null || seen.has(parent)) break;
+          seen.add(parent);
+          current = parent;
         }
-        const pending = pendingByThread.get(input.threadId) ?? 0;
-        if (pending >= MAC_ACTION_MAX_PENDING_PER_THREAD) {
-          return Effect.succeed({ status: "denied", reason: "too-many-pending" } as const);
-        }
-        pendingByThread.set(input.threadId, pending + 1);
-        const release = Effect.sync(() => {
-          const left = (pendingByThread.get(input.threadId) ?? 1) - 1;
-          if (left <= 0) pendingByThread.delete(input.threadId);
-          else pendingByThread.set(input.threadId, left);
-        });
-        return request(input).pipe(
-          // A failed read of the projection means no turn we can ask on: deny.
-          Effect.catch(() =>
-            Effect.succeed({
-              status: "denied",
-              reason: "no-active-turn",
-            } as MacActionApprovalOutcome),
-          ),
-          Effect.tap((outcome) =>
-            Effect.sync(() => {
-              if (outcome.status === "denied" && outcome.reason === "declined") {
-                cooldownUntil.set(input.threadId, Date.now() + denyCooldownMs);
-              }
-            }),
-          ),
-          Effect.ensuring(release),
-        );
+        return current;
       });
+
+    const gated = (input: MacActionApprovalRequest): Effect.Effect<MacActionApprovalOutcome> =>
+      rootThreadOf(input.threadId).pipe(
+        Effect.flatMap((root) =>
+          Effect.suspend((): Effect.Effect<MacActionApprovalOutcome> => {
+            const now = Date.now();
+            for (const [key, until] of cooldownUntil) {
+              if (now >= until) cooldownUntil.delete(key);
+            }
+            if (cooldownUntil.has(root)) {
+              return Effect.succeed({ status: "denied", reason: "cooling-down" } as const);
+            }
+            const pending = pendingByThread.get(input.threadId) ?? 0;
+            if (
+              pending >= MAC_ACTION_MAX_PENDING_PER_THREAD ||
+              pendingTotal >= MAC_ACTION_MAX_PENDING_GLOBAL
+            ) {
+              return Effect.succeed({ status: "denied", reason: "too-many-pending" } as const);
+            }
+            pendingByThread.set(input.threadId, pending + 1);
+            pendingTotal += 1;
+            const release = Effect.sync(() => {
+              pendingTotal = Math.max(0, pendingTotal - 1);
+              const left = (pendingByThread.get(input.threadId) ?? 1) - 1;
+              if (left <= 0) pendingByThread.delete(input.threadId);
+              else pendingByThread.set(input.threadId, left);
+            });
+            return request(input).pipe(
+              // A failed read of the projection means no turn we can ask on: deny.
+              Effect.catch(() =>
+                Effect.succeed({
+                  status: "denied",
+                  reason: "no-active-turn",
+                } as MacActionApprovalOutcome),
+              ),
+              Effect.tap((outcome) =>
+                Effect.sync(() => {
+                  if (outcome.status === "denied" && outcome.reason === "declined") {
+                    cooldownUntil.set(root, Date.now() + denyCooldownMs);
+                  }
+                }),
+              ),
+              Effect.ensuring(release),
+            );
+          }),
+        ),
+      );
 
     return MacActionApprovalService.of({ request: gated, resolve });
     }),

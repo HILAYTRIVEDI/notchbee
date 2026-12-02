@@ -1,0 +1,419 @@
+diff --git a/apps/server/src/macActions/MacActions.test.ts b/apps/server/src/macActions/MacActions.test.ts
+index 3528e4a..fa63a57 100644
+--- a/apps/server/src/macActions/MacActions.test.ts
++++ b/apps/server/src/macActions/MacActions.test.ts
+@@ -283,3 +283,42 @@ describe("error mapping", () => {
+     expect(mapProcessFailure("osascript", "x".repeat(5_000), 1).length).toBeLessThan(500);
+   });
+ });
++
++describe("hidden characters", () => {
++  const hidden = ["a\u202Eb", "a\u200Bb", "a\uFEFFb", "a\u0007b", "a\rb", "a\u001Bb"];
++  test("rejected in every free-text field", () => {
++    for (const value of hidden) {
++      expect(() => planAppleScript({ script: value })).toThrow(MacActionInvalid);
++      expect(() => planBuiltin("clipboard_set", { text: value })).toThrow(MacActionInvalid);
++      expect(() => planBuiltin("notify", { title: value, body: "x" })).toThrow(MacActionInvalid);
++      expect(() => planBuiltin("notify", { title: "x", body: value })).toThrow(MacActionInvalid);
++      expect(() => planBuiltin("reveal_in_finder", { path: `/tmp/${value}` })).toThrow(
++        MacActionInvalid,
++      );
++      expect(() => planBuiltin("open_url", { url: `https://example.com/${value}` })).toThrow(
++        MacActionInvalid,
++      );
++      expect(() => planBuiltin("open_app", { name: value })).toThrow(MacActionInvalid);
++      expect(() =>
++        planShortcutRun(config({ shortcuts: ["A"] }), { name: "A", input: value }),
++      ).toThrow(MacActionInvalid);
++    }
++  });
++  test("newlines and tabs stay allowed", () => {
++    expect(() => planAppleScript({ script: "line one\n\tline two" })).not.toThrow();
++    expect(() => planBuiltin("clipboard_set", { text: "a\nb\tc" })).not.toThrow();
++  });
++});
++
++describe("mailto line breaks", () => {
++  const open = (url: string) => planBuiltin("open_url", { url });
++  test("subjects with encoded or raw CR/LF are rejected", () => {
++    for (const subject of ["a%0d%0aBcc:x@y.z", "a%0Ab", "a%0DB", "a%0aB"]) {
++      expect(() => open(`mailto:a@b.co?subject=${subject}`)).toThrow(MacActionInvalid);
++    }
++    expect(() => open("mailto:a@b.co?subject=a\nb")).not.toThrow();
++  });
++  test("a plain subject and a body with newlines are allowed", () => {
++    expect(() => open("mailto:a@b.co?subject=Hello%20there&body=one%0Atwo%0D%0Athree")).not.toThrow();
++  });
++});
+diff --git a/apps/server/src/macActions/MacActions.ts b/apps/server/src/macActions/MacActions.ts
+index c2a1ae9..4d0e0b0 100644
+--- a/apps/server/src/macActions/MacActions.ts
++++ b/apps/server/src/macActions/MacActions.ts
+@@ -98,10 +98,20 @@ const invalid = (message: string): never => {
+ };
+ 
+ const MAX_PARAM_CHARS = 10_000;
++/**
++ * Format characters (bidi overrides, zero-width marks, BOM) and control characters other than
++ * newline and tab. They can make a card show something other than what runs.
++ */
++export const HIDDEN_CHARACTERS = /[\p{Cf}]|(?![\n\t])[\p{Cc}]/u;
+ const text = (value: unknown, field: string, options?: { readonly allowEmpty?: boolean }) => {
+   if (typeof value !== "string") return invalid(`${field} must be a string.`);
+   if (value.length > MAX_PARAM_CHARS) return invalid(`${field} is too long.`);
+   if (value.includes("\0")) return invalid(`${field} must not contain NUL characters.`);
++  if (HIDDEN_CHARACTERS.test(value)) {
++    return invalid(
++      `${field} must not contain hidden or invisible control characters (bidirectional or format controls).`,
++    );
++  }
+   if (!options?.allowEmpty && value.trim() === "") return invalid(`${field} must not be empty.`);
+   return value;
+ };
+@@ -136,6 +146,12 @@ export const sanitizeMailto = (parsed: URL): string => {
+     if (key === "attach" || key === "attachment") {
+       return invalid("mailto links with an attach parameter are not allowed.");
+     }
++    if (key === "subject") {
++      const value = pair.slice(rawKey.length + 1);
++      if (/%0[da]|[\r\n]/i.test(value)) {
++        return invalid("mailto subjects must not contain line breaks.");
++      }
++    }
+     if (key === "subject" || key === "body") kept.push(pair);
+   }
+   return `mailto:${parsed.pathname}${kept.length > 0 ? `?${kept.join("&")}` : ""}`;
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+index 154a793..5429c54 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -7312,7 +7312,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+               const resume = resumeNativeThread(nativeThreadId, {
+                 excludeTurns: true,
+                 ...codexThreadRuntimeParams({
+-                    appServerVersion,
++                  appServerVersion,
+                   threadId: appThreadId,
+                   mcpSession: yield* readMcpSession(appThreadId),
+                   ...(threadInput.modelSelection === undefined
+@@ -8113,7 +8113,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 threadId,
+                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
+                 ...codexThreadRuntimeParams({
+-                    appServerVersion,
++                  appServerVersion,
+                   threadId: threadInput.targetThreadId,
+                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                   ...(threadInput.modelSelection === undefined
+diff --git a/apps/server/src/orchestration-v2/MacActionApproval.test.ts b/apps/server/src/orchestration-v2/MacActionApproval.test.ts
+index 18612fb..2feaf5a 100644
+--- a/apps/server/src/orchestration-v2/MacActionApproval.test.ts
++++ b/apps/server/src/orchestration-v2/MacActionApproval.test.ts
+@@ -19,6 +19,8 @@ interface World {
+   decision: string | undefined;
+   runningRun: string | undefined;
+   readonly written: Array<OrchestrationV2DomainEvent>;
++  /** Parent of each thread, for the root-thread cooldown. */
++  readonly parents: Record<string, string>;
+ }
+ 
+ const makeLayer = (world: World, options?: { readonly denyCooldownMs?: number }) => {
+@@ -46,6 +48,8 @@ const makeLayer = (world: World, options?: { readonly denyCooldownMs?: number })
+               providerTurn: { id: "provider-turn-1" },
+             },
+       ),
++    getThread: (id: string) =>
++      Effect.succeed({ id, lineage: { parentThreadId: world.parents[id] ?? null } }),
+     getNextTurnItemOrdinal: () => Effect.succeed(7),
+     getRuntimeRequest: (_thread: unknown, id: RuntimeRequestId) =>
+       Effect.succeed({ id, status: world.status, decision: world.decision }),
+@@ -77,6 +81,7 @@ const newWorld = (): World => ({
+   decision: undefined,
+   runningRun: "run-1",
+   written: [],
++  parents: {},
+ });
+ 
+ const withService = <A>(
+@@ -324,4 +329,75 @@ describe("MacActionApproval", () => {
+       { denyCooldownMs: 250 },
+     );
+   });
++
++  test("a sixth pending card across threads is refused, even on a thread with room", async () => {
++    const world = newWorld();
++    await withService(world, (service) =>
++      Effect.gen(function* () {
++        const fibers = [];
++        // Two per thread over three threads: five in all.
++        for (const [index, name] of ["a", "a", "b", "b", "c"].entries()) {
++          fibers.push(
++            yield* Effect.forkChild(service.request({ ...ask, threadId: ThreadId.make(name) })),
++          );
++          yield* Effect.sleep("10 millis");
++          expect(fibers[index]!.pollUnsafe()).toBeUndefined();
++        }
++        yield* Effect.sleep("30 millis");
++        expect(yield* service.request({ ...ask, threadId: ThreadId.make("c") })).toEqual({
++          status: "denied",
++          reason: "too-many-pending",
++        });
++        expect(yield* service.request({ ...ask, threadId: ThreadId.make("d") })).toEqual({
++          status: "denied",
++          reason: "too-many-pending",
++        });
++        for (const fiber of fibers) yield* Fiber.interrupt(fiber);
++        // Slots come back once the cards are gone.
++        const again = yield* Effect.forkChild(
++          service.request({ ...ask, threadId: ThreadId.make("d") }),
++        );
++        yield* Effect.sleep("30 millis");
++        expect(again.pollUnsafe()).toBeUndefined();
++        yield* Fiber.interrupt(again);
++      }),
++    );
++  });
++
++  test("a denial cools down the root thread and its subagents, not unrelated threads", async () => {
++    const world = newWorld();
++    world.parents = { child: "root", grandchild: "child" };
++    await withService(
++      world,
++      (service) =>
++        Effect.gen(function* () {
++          const fiber = yield* Effect.forkChild(
++            service.request({ ...ask, threadId: ThreadId.make("grandchild") }),
++          );
++          yield* Effect.sleep("30 millis");
++          yield* service.resolve(requestFor(world).id, "decline");
++          expect(yield* Fiber.join(fiber)).toEqual({ status: "denied", reason: "declined" });
++          for (const name of ["root", "child", "grandchild"]) {
++            expect(yield* service.request({ ...ask, threadId: ThreadId.make(name) })).toEqual({
++              status: "denied",
++              reason: "cooling-down",
++            });
++          }
++          const other = yield* Effect.forkChild(
++            service.request({ ...ask, threadId: ThreadId.make("unrelated") }),
++          );
++          yield* Effect.sleep("30 millis");
++          expect(other.pollUnsafe()).toBeUndefined();
++          yield* Fiber.interrupt(other);
++          yield* Effect.sleep("300 millis");
++          const after = yield* Effect.forkChild(
++            service.request({ ...ask, threadId: ThreadId.make("child") }),
++          );
++          yield* Effect.sleep("30 millis");
++          expect(after.pollUnsafe()).toBeUndefined();
++          yield* Fiber.interrupt(after);
++        }),
++      { denyCooldownMs: 250 },
++    );
++  });
+ });
+diff --git a/apps/server/src/orchestration-v2/MacActionApproval.ts b/apps/server/src/orchestration-v2/MacActionApproval.ts
+index df00341..f12d8cf 100644
+--- a/apps/server/src/orchestration-v2/MacActionApproval.ts
++++ b/apps/server/src/orchestration-v2/MacActionApproval.ts
+@@ -41,7 +41,9 @@ const WATCH_INTERVAL = Duration.seconds(1);
+ 
+ /** At most this many Mac action cards wait on one thread. Further calls fail until one is answered. */
+ export const MAC_ACTION_MAX_PENDING_PER_THREAD = 3;
+-/** After the user denies a Mac action, the same thread cannot raise another for this long. */
++/** At most this many Mac action cards wait across all threads together. */
++export const MAC_ACTION_MAX_PENDING_GLOBAL = 5;
++/** After the user denies a Mac action, the same thread (and any subagent of its root thread) cannot raise another for this long. */
+ export const MAC_ACTION_DENY_COOLDOWN_MS = 5_000;
+ 
+ export interface MacActionApprovalRequest {
+@@ -301,50 +303,77 @@ export const makeLayer = (options?: { readonly denyCooldownMs?: number }) => {
+           : Deferred.succeed(pending, decision).pipe(Effect.as(true));
+       });
+ 
+-    // Per thread: cards waiting now, and when a denial's cooldown ends. The check and the count
++    // Per thread: cards waiting now. Per root thread: when a denial's cooldown ends, so a denial
++    // also cools down the thread's subagents (and the other way round). The check and the count
+     // happen in one synchronous step, so concurrent calls cannot both take the last slot.
+     const pendingByThread = new Map<ThreadId, number>();
++    let pendingTotal = 0;
+     const cooldownUntil = new Map<ThreadId, number>();
+ 
+-    const gated = (input: MacActionApprovalRequest): Effect.Effect<MacActionApprovalOutcome> =>
+-      Effect.suspend(() => {
+-        const now = Date.now();
+-        const until = cooldownUntil.get(input.threadId);
+-        if (until !== undefined) {
+-          if (now < until) {
+-            return Effect.succeed({ status: "denied", reason: "cooling-down" } as const);
+-          }
+-          cooldownUntil.delete(input.threadId);
++    /** Walks `lineage.parentThreadId` up to the root. A failed read ends the walk where it is. */
++    const rootThreadOf = (threadId: ThreadId): Effect.Effect<ThreadId> =>
++      Effect.gen(function* () {
++        const seen = new Set<ThreadId>([threadId]);
++        let current = threadId;
++        for (let depth = 0; depth < 32; depth++) {
++          const thread = yield* projections
++            .getThread(current)
++            .pipe(Effect.orElseSucceed(() => undefined));
++          const parent = thread?.lineage?.parentThreadId ?? null;
++          if (parent === null || seen.has(parent)) break;
++          seen.add(parent);
++          current = parent;
+         }
+-        const pending = pendingByThread.get(input.threadId) ?? 0;
+-        if (pending >= MAC_ACTION_MAX_PENDING_PER_THREAD) {
+-          return Effect.succeed({ status: "denied", reason: "too-many-pending" } as const);
+-        }
+-        pendingByThread.set(input.threadId, pending + 1);
+-        const release = Effect.sync(() => {
+-          const left = (pendingByThread.get(input.threadId) ?? 1) - 1;
+-          if (left <= 0) pendingByThread.delete(input.threadId);
+-          else pendingByThread.set(input.threadId, left);
+-        });
+-        return request(input).pipe(
+-          // A failed read of the projection means no turn we can ask on: deny.
+-          Effect.catch(() =>
+-            Effect.succeed({
+-              status: "denied",
+-              reason: "no-active-turn",
+-            } as MacActionApprovalOutcome),
+-          ),
+-          Effect.tap((outcome) =>
+-            Effect.sync(() => {
+-              if (outcome.status === "denied" && outcome.reason === "declined") {
+-                cooldownUntil.set(input.threadId, Date.now() + denyCooldownMs);
+-              }
+-            }),
+-          ),
+-          Effect.ensuring(release),
+-        );
++        return current;
+       });
+ 
++    const gated = (input: MacActionApprovalRequest): Effect.Effect<MacActionApprovalOutcome> =>
++      rootThreadOf(input.threadId).pipe(
++        Effect.flatMap((root) =>
++          Effect.suspend((): Effect.Effect<MacActionApprovalOutcome> => {
++            const now = Date.now();
++            for (const [key, until] of cooldownUntil) {
++              if (now >= until) cooldownUntil.delete(key);
++            }
++            if (cooldownUntil.has(root)) {
++              return Effect.succeed({ status: "denied", reason: "cooling-down" } as const);
++            }
++            const pending = pendingByThread.get(input.threadId) ?? 0;
++            if (
++              pending >= MAC_ACTION_MAX_PENDING_PER_THREAD ||
++              pendingTotal >= MAC_ACTION_MAX_PENDING_GLOBAL
++            ) {
++              return Effect.succeed({ status: "denied", reason: "too-many-pending" } as const);
++            }
++            pendingByThread.set(input.threadId, pending + 1);
++            pendingTotal += 1;
++            const release = Effect.sync(() => {
++              pendingTotal = Math.max(0, pendingTotal - 1);
++              const left = (pendingByThread.get(input.threadId) ?? 1) - 1;
++              if (left <= 0) pendingByThread.delete(input.threadId);
++              else pendingByThread.set(input.threadId, left);
++            });
++            return request(input).pipe(
++              // A failed read of the projection means no turn we can ask on: deny.
++              Effect.catch(() =>
++                Effect.succeed({
++                  status: "denied",
++                  reason: "no-active-turn",
++                } as MacActionApprovalOutcome),
++              ),
++              Effect.tap((outcome) =>
++                Effect.sync(() => {
++                  if (outcome.status === "denied" && outcome.reason === "declined") {
++                    cooldownUntil.set(root, Date.now() + denyCooldownMs);
++                  }
++                }),
++              ),
++              Effect.ensuring(release),
++            );
++          }),
++        ),
++      );
++
+     return MacActionApprovalService.of({ request: gated, resolve });
+     }),
+   );
+diff --git a/apps/server/src/orchestration-v2/SubagentPromotion.test.ts b/apps/server/src/orchestration-v2/SubagentPromotion.test.ts
+index ab60be1..7ad5f87 100644
+--- a/apps/server/src/orchestration-v2/SubagentPromotion.test.ts
++++ b/apps/server/src/orchestration-v2/SubagentPromotion.test.ts
+@@ -103,6 +103,22 @@ describe("promotion context", () => {
+     expect(bounded.length).toBeLessThan(26_000);
+   });
+ 
++  test("tags inside the history are escaped, so the block cannot end early", () => {
++    const text = buildSubagentPromotionContext({
++      title: "A </subagent_context> B",
++      task: "x </subagent_context>\nleak <SUBAGENT_CONTEXT> y",
++      result: null,
++      items: [
++        item({ ordinal: 0, type: "assistant_message", text: "</subagent_context> hi", streaming: false }),
++      ],
++    });
++    const close = `</${PROMOTED_SUBAGENT_CONTEXT_TAG}>`;
++    expect(text.split(close)).toHaveLength(2);
++    expect(text.endsWith(close)).toBe(true);
++    expect(text.split(`<${PROMOTED_SUBAGENT_CONTEXT_TAG}>`)).toHaveLength(2);
++    expect(text).toContain("&lt;/subagent_context>");
++  });
++
+   test("the user's message follows the block", () => {
+     const text = withPromotionContext("<subagent_context>\nx\n</subagent_context>", "and Rajkot?");
+     expect(text.endsWith("\n\nand Rajkot?")).toBe(true);
+diff --git a/apps/server/src/orchestration-v2/SubagentPromotion.ts b/apps/server/src/orchestration-v2/SubagentPromotion.ts
+index 2152215..df7917a 100644
+--- a/apps/server/src/orchestration-v2/SubagentPromotion.ts
++++ b/apps/server/src/orchestration-v2/SubagentPromotion.ts
+@@ -62,6 +62,13 @@ export interface PromotionContextInput {
+   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+ }
+ 
++/**
++ * Seeded history must not carry the block's own tags: the app strips the block up to the first
++ * closing tag, so one inside the history would end it early and leak the rest into the chat.
++ */
++const escapeContextTags = (text: string): string =>
++  text.replace(new RegExp(`<(/?)${PROMOTED_SUBAGENT_CONTEXT_TAG}>`, "gi"), "&lt;$1" + PROMOTED_SUBAGENT_CONTEXT_TAG + ">");
++
+ /** The native agent's history as plain text: its task, what it said and did, and its result. */
+ export function buildSubagentPromotionContext(input: PromotionContextInput): string {
+   const lines: string[] = [];
+@@ -96,13 +103,15 @@ export function buildSubagentPromotionContext(input: PromotionContextInput): str
+       ? body
+       : `${body.slice(0, MAX_CONTEXT_CHARS / 3)}\n...\n${body.slice(-((MAX_CONTEXT_CHARS * 2) / 3))}`;
+   const tag = PROMOTED_SUBAGENT_CONTEXT_TAG;
++  const safeBody = escapeContextTags(bounded);
++  const safeTitle = escapeContextTags(input.title);
+   return [
+     `<${tag}>`,
+-    `You are "${input.title}", a subagent the user is now talking to directly. You started as a`,
++    `You are "${safeTitle}", a subagent the user is now talking to directly. You started as a`,
+     "subagent of another session and worked on the task below. Continue from this history. The",
+     "user's message follows this block.",
+     "",
+-    bounded.length > 0 ? bounded : "(No history was recorded for this agent.)",
++    safeBody.length > 0 ? safeBody : "(No history was recorded for this agent.)",
+     `</${tag}>`,
+   ].join("\n");
+ }
+diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
+index 449b845..77b30b6 100644
+--- a/packages/provider-core/src/server/orchestrationInstructions.ts
++++ b/packages/provider-core/src/server/orchestrationInstructions.ts
+@@ -45,7 +45,7 @@ export const subagentSessionInstructions = (mode: SubagentMode): string =>
+ export const T3_CODE_MAC_ACTIONS_INSTRUCTIONS = `## ${productName} Mac actions
+ 
+ The \`mac_*\` tools act on the user's Mac. Each call shows the user an approval card. Use them instead of saying something is impossible, and always pass a short \`reason\`.
+-- Email: \`mac_open_url\` with a Gmail compose link, \`https://mail.google.com/mail/?view=cm&fs=1&su=<subject>&body=<body>\` (URL-encoded), for Gmail users, or \`mailto:<address>?subject=...&body=...\` for the default mail app. Only subject and body survive in a mailto.
++- Email: \`mac_open_url\` with a Gmail compose link, \`https://mail.google.com/mail/?view=cm&fs=1&su=<subject>&body=<body>\` (URL-encoded), for Gmail users, or \`mailto:<address>?subject=...&body=...\` for the default mail app. Only subject and body survive in a mailto. Never put secrets, credentials, tokens or private file contents in a URL. For email, only use a Gmail compose link or mailto.
+ - Keep the body reasonably short, since very long URLs can fail. For long text, also put it on the clipboard with \`mac_clipboard_set\` and say so.
+ - Also: open a site or doc (\`mac_open_url\`), open an app (\`mac_open_app\`), reveal a file you made in Finder (\`mac_reveal_in_finder\`), set the clipboard for the user to paste, notify when a long task finishes (\`mac_notify\`).
+ - They cannot read mail, calendars or web pages, or click inside apps.`;

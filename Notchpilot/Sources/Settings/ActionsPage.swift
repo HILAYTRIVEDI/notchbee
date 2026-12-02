@@ -55,21 +55,74 @@ struct ActionsSettingsPage: View {
         return "sessions"
     }
 
-    /// Always sends the whole `macActions` object: builtins merge per key and the shortcut list replaces.
+    /// Sends only what changed: the server merges `builtins` per key and replaces the shortcut list as a whole. The
+    /// local copy is the full object, so rapid changes build on each other.
     private func update(enabled: Bool? = nil, builtin: (String, Bool)? = nil, shortcuts: [String]? = nil, rawScript: Bool? = nil) {
-        var builtins: [String: WireValue] = [:]
-        for item in Self.builtins { builtins[item.key] = .bool(builtinEnabled(item.key)) }
-        if let builtin { builtins[builtin.0] = .bool(builtin.1) }
-        model.set("macActions", .object([
-            "enabled": .bool(enabled ?? self.enabled),
-            "builtins": .object(builtins),
-            "shortcuts": .array((shortcuts ?? allowedShortcuts).map { .string($0) }),
-            "rawAppleScript": .bool(rawScript ?? self.rawScript),
-        ]))
+        guard model.loaded else { return }
+        var local = mac
+        var patch: [String: WireValue] = [:]
+        if let enabled {
+            local["enabled"] = .bool(enabled)
+            patch["enabled"] = .bool(enabled)
+        }
+        if let builtin {
+            var all: [String: WireValue] = [:]
+            if case .object(let fields) = mac["builtins"] { all = fields }
+            all[builtin.0] = .bool(builtin.1)
+            local["builtins"] = .object(all)
+            patch["builtins"] = .object([builtin.0: .bool(builtin.1)])
+        }
+        if let shortcuts {
+            let list = WireValue.array(shortcuts.map { .string($0) })
+            local["shortcuts"] = list
+            patch["shortcuts"] = list
+        }
+        if let rawScript {
+            local["rawAppleScript"] = .bool(rawScript)
+            patch["rawAppleScript"] = .bool(rawScript)
+        }
+        guard !patch.isEmpty else { return }
+        model.set("macActions", .object(local), patch: .object(patch))
     }
 
     var body: some View {
         SettingsPage(title: "Actions", subtitle: "What agents can do on your Mac, and how they start helpers.") {
+            if !model.loaded { loadingNotice }
+            controls
+                .disabled(!model.loaded)
+                .opacity(model.loaded ? 1 : 0.4)
+            SettingsStatusLine(model: model)
+        }
+        .task {
+            if !model.loaded { await model.load() }
+            await loadShortcuts()
+        }
+        .alert("Allow raw AppleScript?", isPresented: $confirmingRawScript) {
+            Button("Allow", role: .destructive) { update(rawScript: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("An agent will be able to ask to run any AppleScript it writes. You still approve each script, and you must read all of it first. Only turn this on if you are comfortable reviewing scripts.")
+        }
+    }
+
+    /// Shown until the server's settings arrive, so no switch can be flipped from a guess. When the server cannot be
+    /// reached the failure and a retry take its place.
+    @ViewBuilder private var loadingNotice: some View {
+        if let failure = model.failure {
+            SettingsSection(title: "Mac actions") {
+                SettingsRow(title: "Couldn't load your settings", help: failure, showsDivider: false) {
+                    Button("Try again") { Task { await model.load() } }.clickableCursor()
+                }
+            }
+        } else {
+            SettingsSection(title: "Mac actions") {
+                SettingsRow(title: "Loading…", showsDivider: false) { ProgressView().controlSize(.small) }
+            }
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        VStack(alignment: .leading, spacing: 20) {
             SettingsSection(
                 title: "Mac actions",
                 footer: "Every action needs your approval in the notch each time it runs. Nothing runs on its own."
@@ -138,14 +191,6 @@ struct ActionsSettingsPage: View {
                     Button("Open Automation settings") { Self.openAutomationSettings() }.clickableCursor()
                 }
             }
-            SettingsStatusLine(model: model)
-        }
-        .task { await loadShortcuts() }
-        .alert("Allow raw AppleScript?", isPresented: $confirmingRawScript) {
-            Button("Allow", role: .destructive) { update(rawScript: true) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("An agent will be able to ask to run any AppleScript it writes. You still approve each script, and you must read all of it first. Only turn this on if you are comfortable reviewing scripts.")
         }
     }
 
@@ -159,7 +204,7 @@ struct ActionsSettingsPage: View {
             case .loading:
                 SettingsRow(title: "Loading your Shortcuts…", showsDivider: false) { ProgressView().controlSize(.small) }
             case .failed(let message):
-                SettingsRow(title: "Couldn't list your Shortcuts", help: message, showsDivider: false) {
+                SettingsRow(title: "Couldn't load your Shortcuts", help: message, showsDivider: false) {
                     Button("Try again") { Task { await loadShortcuts() } }.clickableCursor()
                 }
             case .loaded where names.isEmpty:
@@ -190,8 +235,7 @@ struct ActionsSettingsPage: View {
 
     private func loadShortcuts() async {
         shortcutsState = .loading
-        let result = await Task.detached(priority: .userInitiated) { Self.listShortcuts() }.value
-        switch result {
+        switch await Self.listShortcuts() {
         case .success(let names):
             userShortcuts = names
             shortcutsState = .loaded
@@ -202,23 +246,87 @@ struct ActionsSettingsPage: View {
 
     private struct ListFailure: Error { let message: String }
 
-    /// Runs `/usr/bin/shortcuts list` off the main thread.
-    private nonisolated static func listShortcuts() -> Result<[String], ListFailure> {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
-        process.arguments = ["list"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = Pipe()
-        do { try process.run() } catch { return .failure(.init(message: "The Shortcuts tool could not be started.")) }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            return .failure(.init(message: "macOS could not list your Shortcuts."))
+    /// Collects one `shortcuts list` run. Nothing here blocks a thread: output arrives through a readability
+    /// handler, the exit through a termination handler, and a timer ends the run if neither finishes in time.
+    private final class ShortcutsRun: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        private var status: Int32?
+        private var reachedEnd = false
+        private var finished = false
+        private let finish: (Result<[String], ListFailure>) -> Void
+
+        init(finish: @escaping (Result<[String], ListFailure>) -> Void) { self.finish = finish }
+
+        func received(_ chunk: Data) {
+            lock.lock()
+            if chunk.isEmpty { reachedEnd = true } else { data.append(chunk) }
+            let result = takeResult()
+            lock.unlock()
+            if let result { finish(result) }
         }
-        let names = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return .success(names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
+
+        func exited(_ code: Int32) {
+            lock.lock()
+            status = code
+            let result = takeResult()
+            lock.unlock()
+            if let result { finish(result) }
+        }
+
+        /// Ends the run with `failure` unless it already ended. Returns whether it did.
+        func fail(_ failure: ListFailure) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !finished else { return false }
+            finished = true
+            finish(.failure(failure))
+            return true
+        }
+
+        /// Call with the lock held.
+        private func takeResult() -> Result<[String], ListFailure>? {
+            guard !finished, reachedEnd, let status else { return nil }
+            finished = true
+            guard status == 0 else { return .failure(.init(message: "macOS could not list your Shortcuts.")) }
+            let names = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            return .success(names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
+        }
+    }
+
+    /// Runs `/usr/bin/shortcuts list`. After `timeout` seconds the process is terminated (killed a second later if it
+    /// ignores that) and the call fails, so a stuck Shortcuts tool cannot leave the page loading.
+    private nonisolated static func listShortcuts(timeout: TimeInterval = 5) async -> Result<[String], ListFailure> {
+        await withCheckedContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+            process.arguments = ["list"]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            let reader = output.fileHandleForReading
+            let run = ShortcutsRun { result in
+                reader.readabilityHandler = nil
+                continuation.resume(returning: result)
+            }
+            reader.readabilityHandler = { handle in run.received(handle.availableData) }
+            process.terminationHandler = { run.exited($0.terminationStatus) }
+            do {
+                try process.run()
+            } catch {
+                _ = run.fail(.init(message: "The Shortcuts tool could not be started."))
+                return
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                guard run.fail(.init(message: "The Shortcuts app took too long to answer.")) else { return }
+                let pid = process.processIdentifier
+                process.terminate()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+                    if process.isRunning { kill(pid, SIGKILL) }
+                }
+            }
+        }
     }
 
     static func openAutomationSettings() {

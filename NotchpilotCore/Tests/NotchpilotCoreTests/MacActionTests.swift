@@ -72,6 +72,30 @@ struct MacActionTests {
         #expect(try Self.approvalItem("").macAction == nil)
     }
 
+    @Test func aMacActionWithAMissingOrMalformedPayloadDecodesToNilSoItCannotBeApproved() throws {
+        for extra in [
+            #","macAction":{"label":"Open URL","isRawScript":false}"#,
+            #","macAction":{"label":"Open URL","payload":"oops","isRawScript":false}"#,
+            #","macAction":{"label":"Open URL","payload":[{"label":"URL"}],"isRawScript":false}"#,
+            #","macAction":{"label":"Open URL","payload":[],"isRawScript":"no"}"#,
+            #","macAction":{"payload":[],"isRawScript":false}"#,
+        ] {
+            #expect(try Self.approvalItem(extra).macAction == nil, "\(extra)")
+        }
+    }
+
+    @Test func aMissingIsRawScriptMeansRawScript() throws {
+        let item = try Self.approvalItem(#","macAction":{"label":"Run AppleScript","payload":[{"label":"Script","value":"beep"}]}"#)
+        #expect(item.macAction?.isRawScript == true)
+    }
+
+    @Test func hiddenCharactersAreShownEscapedNeverRaw() {
+        let field = MacActionField(label: "Path", value: "a\u{202E}b\u{200B}c\u{7}d\ne\tf")
+        #expect(field.displayValue == "a\\u{202E}b\\u{200B}c\\u{7}d\ne\tf")
+        #expect(field.value.contains("\u{202E}"))
+        #expect("plain text é 😀".revealingHiddenCharacters == "plain text é 😀")
+    }
+
     @Test func aNoParameterActionHasAnEmptyPayload() throws {
         let item = try Self.approvalItem(#","macAction":{"label":"Read clipboard","payload":[],"isRawScript":false}"#)
         #expect(item.macAction?.payload.isEmpty == true)
@@ -124,24 +148,92 @@ struct MacActionTests {
                         macAction: mac ? MacActionApproval(label: "Run AppleScript", payload: [.init(label: "Script", value: "beep")], isRawScript: raw) : nil)
     }
 
-    @Test func aRawScriptCannotBeApprovedUntilItIsReviewed() {
+    private let t0 = Date(timeIntervalSince1970: 1_000)
+
+    /// A gate whose card has been on screen since `t0`.
+    private func shownGate(_ id: String = "r1") -> ScriptReviewGate {
         var gate = ScriptReviewGate()
+        gate.appeared(id, at: t0)
+        return gate
+    }
+
+    @Test func aRawScriptCannotBeApprovedUntilItsBlockIsReadAndShownForASecond() {
+        var gate = shownGate()
         let raw = request(raw: true)
-        #expect(!gate.canApprove(raw))
-        gate.markReviewed("other")
-        #expect(!gate.canApprove(raw))
-        gate.markReviewed("r1")
-        #expect(gate.canApprove(raw))
+        #expect(!gate.canApprove(raw, now: t0.addingTimeInterval(5)))
+        // Scrolled to the end elsewhere does not count.
+        gate.reportScroll("other", contentHeight: 300, containerHeight: 120, offset: 180)
+        #expect(!gate.canApprove(raw, now: t0.addingTimeInterval(5)))
+        // Mid-script is not the end.
+        gate.reportScroll("r1", contentHeight: 300, containerHeight: 120, offset: 50)
+        #expect(!gate.canApprove(raw, now: t0.addingTimeInterval(5)))
+        gate.reportScroll("r1", contentHeight: 300, containerHeight: 120, offset: 180)
+        #expect(!gate.canApprove(raw, now: t0.addingTimeInterval(0.5)))
+        #expect(gate.canApprove(raw, now: t0.addingTimeInterval(1.0)))
+        // Scrolling back up un-reads it.
+        gate.reportScroll("r1", contentHeight: 300, containerHeight: 120, offset: 0)
+        #expect(!gate.canApprove(raw, now: t0.addingTimeInterval(5)))
+        gate.reportScroll("r1", contentHeight: 300, containerHeight: 120, offset: 180)
         gate.forget("r1")
-        #expect(!gate.canApprove(raw))
+        #expect(!gate.canApprove(raw, now: t0.addingTimeInterval(5)))
+    }
+
+    @Test func aScriptThatFitsItsBlockCountsAsReadOnFirstLayout() {
+        var gate = shownGate()
+        gate.reportScroll("r1", contentHeight: 90, containerHeight: 90, offset: 0)
+        #expect(gate.hasReachedEnd("r1"))
+        #expect(gate.canApprove(request(raw: true), now: t0.addingTimeInterval(1)))
+        var shorter = shownGate()
+        shorter.reportScroll("r1", contentHeight: 40, containerHeight: 120, offset: 0)
+        #expect(shorter.canApprove(request(raw: true), now: t0.addingTimeInterval(1)))
+    }
+
+    @Test func aZeroSizedLayoutNeverCountsAsTheEnd() {
+        var gate = shownGate()
+        for (content, container) in [(0.0, 0.0), (0.0, 120.0), (300.0, 0.0)] {
+            gate.reportScroll("r1", contentHeight: content, containerHeight: container, offset: 0)
+            #expect(!gate.hasReachedEnd("r1"))
+            #expect(!gate.canApprove(request(raw: true), now: t0.addingTimeInterval(5)))
+        }
+    }
+
+    @Test func theMinimumOnScreenTimeStartsOverWhenTheCardLeaves() {
+        var gate = shownGate()
+        gate.reportScroll("r1", contentHeight: 50, containerHeight: 120, offset: 0)
+        gate.appeared("r1", at: t0.addingTimeInterval(0.9)) // already shown: does not restart
+        #expect(gate.canApprove(request(raw: true), now: t0.addingTimeInterval(1)))
+        gate.disappeared("r1")
+        #expect(!gate.canApprove(request(raw: true), now: t0.addingTimeInterval(5)))
+        gate.appeared("r1", at: t0.addingTimeInterval(10))
+        #expect(!gate.canApprove(request(raw: true), now: t0.addingTimeInterval(10.5)))
+        #expect(gate.canApprove(request(raw: true), now: t0.addingTimeInterval(11)))
+    }
+
+    @Test func prunedRequestsAreForgotten() {
+        var gate = shownGate()
+        gate.reportScroll("r1", contentHeight: 50, containerHeight: 120, offset: 0)
+        gate.prune(keeping: ["other"])
+        #expect(!gate.hasReachedEnd("r1"))
+        #expect(!gate.canApprove(request(raw: true), now: t0.addingTimeInterval(5)))
     }
 
     @Test func theGateNeverOverridesAnUnapprovableOrNonRawRequest() {
         var gate = ScriptReviewGate()
         #expect(gate.canApprove(request(raw: false)))
         #expect(gate.canApprove(request(raw: false, mac: false)))
-        gate.markReviewed("r1")
-        #expect(!gate.canApprove(request(raw: true, canApprove: false)))
+        gate = shownGate()
+        gate.reportScroll("r1", contentHeight: 50, containerHeight: 120, offset: 0)
+        #expect(!gate.canApprove(request(raw: true, canApprove: false), now: t0.addingTimeInterval(5)))
+    }
+
+    @Test func theCoreRefusesAMacActionNotApprovedFromItsCard() {
+        #expect(!request(raw: true).permitsApproval(reviewedInCard: false))
+        #expect(!request(raw: false).permitsApproval(reviewedInCard: false))
+        #expect(request(raw: false).permitsApproval(reviewedInCard: true))
+        #expect(!request(raw: false, canApprove: false).permitsApproval(reviewedInCard: true))
+        // Not a Mac action: the flag does not matter.
+        #expect(request(raw: false, mac: false).permitsApproval(reviewedInCard: false))
+        #expect(!request(raw: false, mac: false, canApprove: false).permitsApproval(reviewedInCard: true))
     }
 
     @Test func macActionsAreNeverApprovableFromABannerOrTheKeyboard() {

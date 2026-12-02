@@ -62,6 +62,13 @@ export interface PromotionContextInput {
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
 }
 
+/**
+ * Seeded history must not carry the block's own tags: the app strips the block up to the first
+ * closing tag, so one inside the history would end it early and leak the rest into the chat.
+ */
+const escapeContextTags = (text: string): string =>
+  text.replace(new RegExp(`<(/?)${PROMOTED_SUBAGENT_CONTEXT_TAG}>`, "gi"), "&lt;$1" + PROMOTED_SUBAGENT_CONTEXT_TAG + ">");
+
 /** The native agent's history as plain text: its task, what it said and did, and its result. */
 export function buildSubagentPromotionContext(input: PromotionContextInput): string {
   const lines: string[] = [];
@@ -96,13 +103,15 @@ export function buildSubagentPromotionContext(input: PromotionContextInput): str
       ? body
       : `${body.slice(0, MAX_CONTEXT_CHARS / 3)}\n...\n${body.slice(-((MAX_CONTEXT_CHARS * 2) / 3))}`;
   const tag = PROMOTED_SUBAGENT_CONTEXT_TAG;
+  const safeBody = escapeContextTags(bounded);
+  const safeTitle = escapeContextTags(input.title);
   return [
     `<${tag}>`,
-    `You are "${input.title}", a subagent the user is now talking to directly. You started as a`,
+    `You are "${safeTitle}", a subagent the user is now talking to directly. You started as a`,
     "subagent of another session and worked on the task below. Continue from this history. The",
     "user's message follows this block.",
     "",
-    bounded.length > 0 ? bounded : "(No history was recorded for this agent.)",
+    safeBody.length > 0 ? safeBody : "(No history was recorded for this agent.)",
     `</${tag}>`,
   ].join("\n");
 }
