@@ -101,6 +101,15 @@ public struct SessionSummary: Identifiable, Sendable, Equatable {
     public var updatedAt: Date?
     public var isArchived = false
     public var pendingRuntimeRequest: PendingRuntimeRequest?
+    /// The listed session this subagent runs under. Set only on entries of `subagents`.
+    public var parentSessionID: String?
+    /// A subagent a provider started on its own: it cannot receive messages.
+    public var isProviderNative = false
+    /// The subagents below this session. They are tracked here and never listed as sessions of their own.
+    public var subagents: [SessionSummary] = []
+    public var runningSubagents: Int { subagents.filter { $0.status == .running }.count }
+    /// "3 agents", or "1 agent".
+    public var agentsLabel: String { "\(subagents.count) agent\(subagents.count == 1 ? "" : "s")" }
     /// Server-side settle state. Settled threads are "Done" in the UI.
     public var isSettled = false
     public var displayStatus: String {
@@ -152,6 +161,28 @@ public struct OpenSubagent: Sendable, Equatable {
         self.info = info
         self.parentThreadID = parentThreadID
         self.parentTitle = parentTitle
+    }
+
+    /// Opens a subagent from a session list's expanded children, which know it as a thread and not a turn item.
+    public init(child: SessionSummary, parent: SessionSummary) {
+        let status: String = switch child.status {
+        case .running: "running"
+        case .failed: "failed"
+        case .interrupted: "cancelled"
+        case .idle, .completed: "completed"
+        }
+        self.init(
+            info: SubagentInfo(
+                id: child.id, subagentId: child.id, origin: child.isProviderNative ? "provider_native" : "app_owned",
+                providerInstanceId: child.providerInstanceId, childThreadId: child.id, title: child.title,
+                wireStatus: status),
+            parentThreadID: parent.id, parentTitle: parent.title)
+    }
+
+    /// The name to show for the open subagent: its thread's title when the parent knows it.
+    public func name(in sessions: [SessionSummary]) -> String {
+        let thread = sessions.first { $0.id == parentThreadID }?.subagents.first { $0.id == info.childThreadId }
+        return info.displayName(threadTitle: thread?.title)
     }
 }
 

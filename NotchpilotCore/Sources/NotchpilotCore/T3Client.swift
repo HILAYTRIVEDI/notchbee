@@ -1943,7 +1943,7 @@ extension T3Client {
                     driver: (try? fields.decodeIfPresent(String.self, forKey: .driver)) ?? "",
                     providerInstanceId: (try? fields.decodeIfPresent(String.self, forKey: .providerInstanceId)) ?? "",
                     childThreadId: (try? fields.decodeIfPresent(String.self, forKey: .childThreadId)) ?? nil,
-                    prompt: prompt ?? "",
+                    prompt: prompt ?? "", title: title,
                     progress: (try? fields.decodeIfPresent(String.self, forKey: .progress)) ?? nil,
                     result: (try? fields.decodeIfPresent(String.self, forKey: .result)) ?? nil,
                     wireStatus: status ?? "running", startedAt: startedAt, completedAt: completedAt, updatedAt: updatedAt,
@@ -2042,7 +2042,7 @@ extension T3Client {
                 guard let subagent else { return nil }
                 var detail = ConversationDetail()
                 detail.subagent = subagent
-                return make(.subagent, text: subagent.firstPromptLine, detail: detail)
+                return make(.subagent, text: subagent.displayName(), detail: detail)
             case "checkpoint", "notification", "user_input_request", "fork", "handoff", "thread_created",
                  "secret_request", "link_request":
                 return nil
@@ -2137,7 +2137,7 @@ extension T3Client {
                 let sortedIDs = threadIDs.sorted {
                     (shell($0)?.thread.updatedAt ?? "", $0) > (shell($1)?.thread.updatedAt ?? "", $1)
                 }
-                return [projectsEvent, .sessionsResynced(sortedIDs.compactMap(summary)), .connectionChanged(.connected)]
+                return [projectsEvent, .sessionsResynced(sortedIDs.compactMap { summary($0) }), .connectionChanged(.connected)]
             case .projectUpdated(let project):
                 projects[project.id] = project
                 return [projectsEvent] + refreshProject(project.id)
@@ -2165,8 +2165,9 @@ extension T3Client {
                     return []
                 }
                 if shell(id) != nil { return sessionEvent(id) }
+                let ancestor = listedAncestor(of: id)
                 details.removeValue(forKey: id)
-                return [.sessionRemoved(sessionId: id)]
+                return [.sessionRemoved(sessionId: id)] + (ancestor.map { sessionEvent($0) } ?? [])
             case .detailSnapshot(let snapshot):
                 let id = snapshot.thread.id
                 guard detailThreadID == nil || detailThreadID == id else { return [] }
@@ -2269,8 +2270,9 @@ extension T3Client {
             let affected = previousIDs.union(archive.keys).union(settledRemovals)
             return affected.sorted().flatMap { id -> [AppEvent] in
                 if shell(id) != nil { return sessionEvent(id) }
+                let ancestor = listedAncestor(of: id)
                 details.removeValue(forKey: id)
-                return [.sessionRemoved(sessionId: id)]
+                return [.sessionRemoved(sessionId: id)] + (ancestor.map { sessionEvent($0) } ?? [])
             }
         }
 
@@ -2372,13 +2374,14 @@ extension T3Client {
             return (parent, Product.displayText(title), parentTitle)
         }
 
-        private func summary(_ id: String) -> SessionSummary? {
+        private func summary(_ id: String, asSubagent: Bool = false) -> SessionSummary? {
             let shell = shell(id)
             let detail = details[id]
-            guard let thread = shell?.thread ?? detail?.thread, thread.isListed else { return nil }
+            guard let thread = shell?.thread ?? detail?.thread,
+                  thread.isListed || (asSubagent && thread.isSubagent && thread.lineage?.sideChat != true) else { return nil }
             let wireStatus = shell?.activityRunStatus ?? shell?.status ?? detail?.latestRun?.status ?? "idle"
             var status = Self.sessionStatus(wire: wireStatus)
-            if (status == .idle || status == .completed), hasRunningSubagent(id) { status = .running }
+            if !asSubagent, (status == .idle || status == .completed), hasRunningSubagent(id) { status = .running }
             var session = SessionSummary(id: id, title: Product.displayText(thread.title),
                                          providerInstanceId: thread.providerInstanceId, status: status)
             let project = projects[thread.projectId]
@@ -2400,7 +2403,43 @@ extension T3Client {
             }
             session.latestTurnEndedAt = shell?.latestRunCompletedAt.flatMap(Thread.date)
             if status == .failed { session.error = shell?.lastError.map(Product.displayText) }
+            if asSubagent {
+                session.parentSessionID = thread.lineage?.parentThreadId
+                session.isProviderNative = thread.creationSource == "provider"
+                session.title = Product.displayText(subagentTitle(of: thread))
+            } else {
+                session.subagents = subagentSummaries(of: id)
+            }
             return session
+        }
+
+        /// The subagent's name: its thread's title unless that is a placeholder, then what the parent's
+        /// timeline knows about it (the task title, then the prompt).
+        private func subagentTitle(of thread: Thread) -> String {
+            let info = thread.lineage?.parentThreadId.flatMap { details[$0] }?.conversation.subagents
+                .first { $0.childThreadId == thread.id }
+            return SubagentNaming.name(threadTitle: thread.title, itemTitle: info?.title, prompt: info?.firstPromptLine ?? "")
+        }
+
+        /// Every subagent below the listed thread `id`, in the order its timeline started them. They are
+        /// tracked here but never become top-level sessions.
+        private func subagentSummaries(of id: String) -> [SessionSummary] {
+            let children = threadIDs.filter { child in
+                (shell(child)?.thread ?? details[child]?.thread).map { $0.isSubagent && $0.lineage?.sideChat != true } == true
+                    && listedAncestor(of: child) == id
+            }
+            guard !children.isEmpty else { return [] }
+            let order = (details[id]?.conversation.subagents ?? []).compactMap(\.childThreadId)
+            let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+            return children
+                .sorted { (rank[$0] ?? Int.max, $0) < (rank[$1] ?? Int.max, $1) }
+                .compactMap { summary($0, asSubagent: true) }
+                .map { child in
+                    var child = child
+                    // Grouped under the listed row, even when the engine nested the child under another one.
+                    child.parentSessionID = id
+                    return child
+                }
         }
 
         /// Advertises each live question once its turn item (which carries the question text) has arrived.

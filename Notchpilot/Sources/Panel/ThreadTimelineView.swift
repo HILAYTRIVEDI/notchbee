@@ -148,6 +148,8 @@ private struct TimelineRowView: View, Equatable {
 extension EnvironmentValues {
     /// Opens a subagent's own thread. `nil` where drilling in is not possible, such as inside a subagent.
     @Entry var openSubagent: ((SubagentInfo) -> Void)? = nil
+    /// Child thread id to the title its thread carries, for naming subagents the timeline item cannot.
+    @Entry var subagentThreadTitles: [String: String] = [:]
 }
 
 /// Which subagent groups and rows are expanded. Held outside the views so a lazily recycled row, or a trip
@@ -157,8 +159,11 @@ final class SubagentUIState {
     static let shared = SubagentUIState()
     var groups: Set<String> = []
     var rows: Set<String> = []
+    /// Parent sessions whose "N agents" control is expanded in the session list. Kept while the app runs.
+    var lists: Set<String> = []
 
     func toggleGroup(_ id: String) { if !groups.insert(id).inserted { groups.remove(id) } }
+    func toggleList(_ id: String) { if !lists.insert(id).inserted { lists.remove(id) } }
     func toggleRow(_ id: String) { if !rows.insert(id).inserted { rows.remove(id) } }
 }
 
@@ -257,8 +262,10 @@ private struct SubagentRowView: View {
     let info: SubagentInfo
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSubagent) private var openSubagent
+    @Environment(\.subagentThreadTitles) private var threadTitles
     private let ui = SubagentUIState.shared
 
+    private var name: String { info.displayName(threadTitle: info.childThreadId.flatMap { threadTitles[$0] }) }
     private var detailOpen: Bool { ui.rows.contains(info.id) }
     private var canDrillIn: Bool { info.childThreadId != nil && openSubagent != nil }
 
@@ -280,7 +287,7 @@ private struct SubagentRowView: View {
                     HStack(spacing: 7) {
                         SubagentStatusDot(status: info.status)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: info.firstPromptLine.isEmpty ? "Subagent" : info.firstPromptLine)
+                            Text(verbatim: name)
                                 .font(.system(size: T3.small))
                                 .foregroundStyle(T3.foreground.opacity(0.92))
                                 .lineLimit(1).truncationMode(.tail)
@@ -308,7 +315,7 @@ private struct SubagentRowView: View {
                 }
                 .buttonStyle(.plain).clickableCursor()
                 .help(canDrillIn ? "Open subagent" : "")
-                .accessibilityLabel("\(info.firstPromptLine), \(info.status.label)")
+                .accessibilityLabel("\(name), \(info.status.label)")
                 .accessibilityHint(canDrillIn ? "Opens the subagent's thread" : "")
 
                 if canDrillIn, info.hasBody {

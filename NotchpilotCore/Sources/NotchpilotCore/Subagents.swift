@@ -27,6 +27,8 @@ public struct SubagentInfo: Equatable, Sendable, Identifiable {
     public var providerInstanceId: String
     public var childThreadId: String?
     public var prompt: String
+    /// The task title: the one an agent gave `delegate_task`, or the provider's agent path.
+    public var title: String?
     public var progress: String?
     public var result: String?
     public var wireStatus: String
@@ -40,7 +42,7 @@ public struct SubagentInfo: Equatable, Sendable, Identifiable {
     public var resultOmitted = false
 
     public init(id: String, subagentId: String, origin: String, driver: String = "", providerInstanceId: String = "",
-                childThreadId: String? = nil, prompt: String = "", progress: String? = nil, result: String? = nil,
+                childThreadId: String? = nil, prompt: String = "", title: String? = nil, progress: String? = nil, result: String? = nil,
                 wireStatus: String = "running", startedAt: String? = nil, completedAt: String? = nil,
                 updatedAt: String? = nil, turnID: String? = nil, promptOmitted: Bool = false, resultOmitted: Bool = false) {
         self.id = id
@@ -50,6 +52,7 @@ public struct SubagentInfo: Equatable, Sendable, Identifiable {
         self.providerInstanceId = providerInstanceId
         self.childThreadId = childThreadId
         self.prompt = prompt
+        self.title = title
         self.progress = progress
         self.result = result
         self.wireStatus = wireStatus
@@ -70,6 +73,11 @@ public struct SubagentInfo: Equatable, Sendable, Identifiable {
         let line = prompt.split(whereSeparator: \.isNewline).lazy
             .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
         return String(line.prefix(200))
+    }
+
+    /// What to call this subagent: its thread's title, then the item's title, then its prompt's first line.
+    public func displayName(threadTitle: String? = nil) -> String {
+        SubagentNaming.name(threadTitle: threadTitle, itemTitle: title, prompt: firstPromptLine)
     }
 
     public var hasBody: Bool {
@@ -133,5 +141,40 @@ public struct SubagentGroup: Identifiable, Equatable, Sendable {
         if failed > 0 { parts.append("\(failed) failed") }
         if running == 0, stopped > 0 { parts.append("\(stopped) stopped") }
         return parts.isEmpty ? "all done" : parts.joined(separator: " · ")
+    }
+}
+
+/// Picks the name a subagent shows. Never the bare word "Subagent" while anything better exists.
+public enum SubagentNaming {
+    public static let fallback = "Subagent"
+
+    /// The thread's title first, then the item's title, then the prompt's first line.
+    public static func name(threadTitle: String?, itemTitle: String?, prompt: String) -> String {
+        let candidates = [threadTitle, itemTitle].compactMap { $0 }.map(clean).filter { !$0.isEmpty }
+        if let named = candidates.first(where: { !isGeneric($0) }) { return named }
+        let line = clean(prompt)
+        if !line.isEmpty { return line }
+        // The engine's own placeholder ("<parent> subagent 2") still says more than nothing.
+        return candidates.first(where: { $0.lowercased() != fallback.lowercased() }) ?? fallback
+    }
+
+    /// Placeholders that say nothing about the task: "Subagent", and the engine's "<parent> subagent N".
+    public static func isGeneric(_ title: String) -> Bool {
+        let lowered = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowered.isEmpty || lowered == "subagent" || lowered == "agent" || lowered == "task" { return true }
+        guard let range = lowered.range(of: #"\bsubagent \d+$"#, options: .regularExpression) else { return false }
+        return range.upperBound == lowered.endIndex
+    }
+
+    /// Cleans one line of text: first line, trimmed, and an agent path such as `/root/surat_weather`
+    /// reduced to its last part with the separators turned into spaces.
+    public static func clean(_ text: String) -> String {
+        var line = text.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+        if line.hasPrefix("/"), !line.contains(" "), let last = line.split(separator: "/").last {
+            line = String(last).replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+            if let first = line.first { line = first.uppercased() + line.dropFirst() }
+        }
+        return String(line.prefix(200))
     }
 }

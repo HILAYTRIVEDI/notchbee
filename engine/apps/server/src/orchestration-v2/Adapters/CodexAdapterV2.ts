@@ -78,8 +78,10 @@ import type {
   ProviderTurnId,
   ProviderInstanceId,
   RuntimeMode,
+  type SubagentMode,
   ThreadId,
 } from "@t3tools/contracts";
+import { getCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
@@ -1392,6 +1394,14 @@ export const CODEX_THREAD_CONFIG = {
   "features.concurrent_reasoning_summaries": true,
 } as const;
 
+/**
+ * In `sessions` mode Codex's own subagent tools (`spawn_agent` and friends) are switched off for
+ * the thread, so parallel work goes through `delegate_task`. Both generations of the flag are
+ * set; a Codex that does not know one ignores it.
+ */
+export const codexSubagentConfig = (mode: SubagentMode): Readonly<Record<string, boolean>> =>
+  mode === "sessions" ? { "features.multi_agent": false, "features.multi_agent_v2": false } : {};
+
 // T3 waits can block for an hour; keep Codex's MCP timeout above that.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
 // Holds T3 tools Codex must call directly, never from Code Mode. Calls arrive as
@@ -1423,6 +1433,7 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...codexSubagentConfig(getCurrentSubagentMode()),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}

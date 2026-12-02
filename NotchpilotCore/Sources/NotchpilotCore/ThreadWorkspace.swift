@@ -293,6 +293,16 @@ public struct ThreadConversation: Sendable, Equatable {
 
     public static func == (lhs: Self, rhs: Self) -> Bool { lhs.entries == rhs.entries }
 
+    /// Every subagent the thread started, once each, in the order they started.
+    public var subagents: [SubagentInfo] {
+        var seen: Set<String> = []
+        return entries.compactMap { entry in
+            guard entry.kind == .subagent, let info = entry.detail?.subagent,
+                  seen.insert(info.subagentId).inserted else { return nil }
+            return info
+        }
+    }
+
     func entry(withID id: String) -> ConversationEntry? {
         indices[id].map { entries[$0] }
     }

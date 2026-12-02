@@ -22,6 +22,7 @@ import {
   TrimmedString,
 } from "./baseSchemas.ts";
 import { MacActionsSettings, MacActionsSettingsPatch } from "./macActions.ts";
+import { SubagentsSettings, SubagentsSettingsPatch } from "./subagents.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
@@ -1564,6 +1565,11 @@ export const ServerSettings = Schema.Struct({
   macActions: MacActionsSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(MacActionsSettings)({}))),
   ),
+
+  /** How agents start parallel or sub agents: as real child sessions, or the provider's own. */
+  subagents: SubagentsSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(SubagentsSettings)({}))),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -1944,6 +1950,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   /** Merges per field; `shortcuts` replaces the whole allowlist. */
   macActions: Schema.optionalKey(MacActionsSettingsPatch),
+  subagents: Schema.optionalKey(SubagentsSettingsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

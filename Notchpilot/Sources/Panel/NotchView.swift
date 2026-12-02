@@ -665,10 +665,11 @@ struct NotchView: View {
 
             Group {
                 if let visibleThreadID {
-                    ThreadTimeline(state: state, threadRunning: session?.status == .running, sending: busy) {
+                    ThreadTimeline(state: state, threadRunning: session?.status == .running || openSubagentRunning, sending: busy) {
                         threadContent
                     }
                     .environment(\.openSubagent, openSubagentAction)
+                    .environment(\.subagentThreadTitles, subagentThreadTitles)
                     .id(visibleThreadID)
                 } else {
                     ScrollView {
@@ -863,12 +864,19 @@ struct NotchView: View {
         }
         ForEach(sessions) { session in
             let status = sessionStatusText(session)
-            SessionRowView(session: session, statusText: status.text, statusWarning: status.warning,
-                           forceHover: forceHover(session, in: sessions), enabled: connected,
-                           open: { state.apply(.openThread(session.id)) },
-                           match: reduceMotion ? nil : island,
-                           toggleResolve: { session.isSettled ? resolver.reopen(session) : resolver.resolve(session) })
-                .equatable()
+            VStack(alignment: .leading, spacing: 3) {
+                SessionRowView(session: session, statusText: status.text, statusWarning: status.warning,
+                               forceHover: forceHover(session, in: sessions), enabled: connected,
+                               open: { state.apply(.openThread(session.id)) },
+                               match: reduceMotion ? nil : island,
+                               toggleResolve: { session.isSettled ? resolver.reopen(session) : resolver.resolve(session) })
+                    .equatable()
+                if !session.subagents.isEmpty {
+                    SessionAgentsGroup(parent: session) { child in
+                        state.apply(.openSubagent(OpenSubagent(child: child, parent: session)))
+                    }
+                }
+            }
         }
     }
 
@@ -951,6 +959,10 @@ struct NotchView: View {
             if session.workspacePath != nil, !session.isArchived {
                 WorkspaceSection(model: workspace)
             }
+            let chips = AgentStrip.chips(for: session, conversation: snapshot.conversation)
+            if !chips.isEmpty {
+                AgentsStrip(chips: chips) { state.apply(.openSubagent($0)) }
+            }
             if case .rename = managing {
                 HStack {
                     editor($titleDraft, placeholder: "Thread name", multiline: false) { rename(session.id) }
@@ -1012,6 +1024,17 @@ struct NotchView: View {
         }
     }
 
+    /// Whether the open subagent's own thread is working, so its timeline shows the thinking indicator.
+    private var openSubagentRunning: Bool {
+        guard let open = snapshot.openSubagent else { return false }
+        let child = snapshot.sessions.first { $0.id == open.parentThreadID }?.subagents.first { $0.id == open.info.childThreadId }
+        return child.map { $0.status == .running } ?? (open.info.status == .running)
+    }
+
+    private var subagentThreadTitles: [String: String] {
+        Dictionary((session?.subagents ?? []).map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+    }
+
     private func subagentHeader(_ subagent: OpenSubagent) -> some View {
         let info = subagent.info
         return VStack(alignment: .leading, spacing: 8) {
@@ -1038,7 +1061,7 @@ struct NotchView: View {
                 ProviderBadge(driver: info.driver.isEmpty ? ProviderBrand.driver(instanceID: info.providerInstanceId) : info.driver, size: 26)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: info.firstPromptLine.isEmpty ? "Subagent" : info.firstPromptLine)
+                    Text(verbatim: subagent.name(in: snapshot.sessions))
                         .font(.system(size: 14, weight: .semibold)).lineLimit(2)
                     HStack(spacing: 6) {
                         SubagentStatusDot(status: info.status)
