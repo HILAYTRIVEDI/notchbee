@@ -2,6 +2,36 @@
 
 Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.2.0 — 2026-12-02
+
+### Added
+
+- Mac actions: agents can ask to open apps and links, reveal files in Finder, read or write the clipboard, see the front app and your Finder selection, control media, show notifications, and run the Shortcuts you allow. Every action waits for your approval in the notch, and the approval card shows exactly what will run.
+- **Settings → Actions**: a master switch, a toggle for each built-in action, a list of your Shortcuts to allow, an off-by-default **Raw AppleScript** switch, and the subagents choice below.
+- Subagents as sessions: each helper an agent starts is its own session that you can open and message. Sessions with helpers show "N agents" in the list and an agents strip in the thread, and you can message any agent, including Claude's and Codex's own, which Notchbee turns into a session on your first message once it has finished.
+- A notice with an **Open Automation settings** button when macOS blocks an action from controlling an app, and a clear message when you message a built-in agent that is still working.
+
+### Changed
+
+- The notch stays open until you click outside it, press the chevron or press Esc. Moving the pointer away no longer closes it.
+- Clicking anywhere on a session row opens it.
+- Subagents now default to Notchbee sessions, so Claude's built-in Task and Agent subagents are replaced by Notchbee sessions. To switch back, choose **Provider's own (Claude/Codex built-in)** under **Settings → Actions → Subagents**.
+- The Automation permission is asked by macOS the first time an action controls another app. Notchbee builds are ad-hoc signed, so macOS may ask again after each update.
+
+### Fixed
+
+- Hovering clickable areas showed a text cursor instead of the pointing hand. Every clickable element now shows the pointing hand, and text fields keep the text cursor.
+- Dragging a file from Finder to the composer no longer closes the notch when the drag starts outside it. It closes on release, and only after a plain click.
+- Opening Settings or the update window closes the open notch.
+- A session no longer stays "running" because of a subagent the engine never closed, or one left over from before the engine restarted.
+- The context block that seeds a promoted agent is hidden only on its first message.
+- Sessions with many agents stay fast when the list refreshes.
+
+### Security
+
+- Approval for a Mac action always shows the full payload, verbatim and scrollable, and keeps the agent's reason apart from it. Banners and ⌘↵ never approve a Mac action.
+- Raw AppleScript is off by default, asks for confirmation to enable, and can be approved only after you have scrolled to the end of the script or opened it in full.
+
 ## 1.1.0 — 2026-11-30
 
 ### Added

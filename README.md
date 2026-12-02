@@ -60,6 +60,8 @@ Screenshots use the app's built-in demo data.
 - **Approvals in the notch.** Review each tool request and accept it with <kbd>⌘</kbd> <kbd>↵</kbd> once you've had time to read it.
 - **Workspace actions.** Check the branch, switch branches, commit, open a pull request, or open the project in your editor.
 - **Usage page.** Provider quotas and spend, read from your own machine.
+- **Mac actions.** Agents can ask to open apps and links, use the clipboard, or run your Shortcuts. Each one waits for your approval in the notch, and you choose which are available in **Settings → Actions**.
+- **Subagents as sessions.** Helpers an agent starts are sessions you can open and message.
 
 ### Voice, on your Mac
 - **On-device dictation** using Core ML speech models, with Apple Speech as a fallback.

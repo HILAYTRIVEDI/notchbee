@@ -37,6 +37,24 @@ This checklist records macOS 26.3 and Xcode 26.6 test results. The replay and re
 | No-notch pill | PASS | Synthetic notchless display test covered anchoring below the menu bar, fitted size and hit-testing. |
 | Multi-display and physical no-notch display | NEEDS-HUMAN | One display was present. Attach an external display, move focus between screens and Spaces, and check placement, pill hover and fullscreen. |
 
+## 1.2
+
+| Check | Status | Evidence or remaining check |
+| --- | --- | --- |
+| 1.2: Mac action approval card | NEEDS-HUMAN | Ask an agent to open a URL. The card reads "Mac action · Open URL", shows the URL in full in a monospaced block, shows the agent's reason on its own line, and Deny and Approve work. A long payload scrolls inside a block of about 160 pt. |
+| 1.2: Each built-in action | NEEDS-HUMAN | Approve each once: open app, open URL, reveal in Finder, clipboard read, clipboard write, front app, Finder selection, media control, notification. Check the result in the thread and that turning a built-in off in **Settings → Actions** removes it. |
+| 1.2: Shortcuts | NEEDS-HUMAN | **Settings → Actions** lists your Shortcuts and shows the empty state with none. Only ticked Shortcuts can be run, and each run still asks for approval. |
+| 1.2: Denied Automation | NEEDS-HUMAN | Deny Notchbee under System Settings → Privacy & Security → Automation, run an action that controls that app, and check the thread shows the notice with **Open Automation settings**. |
+| 1.2: Raw AppleScript gating | NEEDS-HUMAN | With Raw AppleScript on (the switch asks for confirmation), Approve stays disabled until the script is scrolled to the end or **Show full script** is clicked. ⌘↵ does nothing, the banner has no Approve button, and the hover row shows Review, not Approve. |
+| 1.2: Mac action banners | NEEDS-HUMAN | With the notch hidden, a Mac action banner names the action and says to review it in the notch, and has no Approve button. |
+| 1.2: Subagents, Codex | NEEDS-HUMAN | Start a Codex task that spawns helpers. The list shows "N agents", the agents strip appears, a helper opens as a thread, and a message to it is answered. |
+| 1.2: Subagents, Claude | NEEDS-HUMAN | With **Subagents** set to Notchbee sessions, Claude's helpers appear as sessions. Switch to Provider's own and check Claude uses its built-in Task agents. |
+| 1.2: Promotion | NEEDS-HUMAN | Message a finished provider-native agent: it becomes a Notchbee session and its seed context is hidden on the first message only. Messaging one that is still running shows "This agent is still working. Message it after it finishes." |
+| 1.2: Parent status | NEEDS-HUMAN | A parent shows running while a helper runs, then goes idle after the helper ends, also after restarting the app. |
+| 1.2: Notch stays open | NEEDS-HUMAN | An open notch stays open when the pointer leaves, and closes on a click outside, the chevron or Esc. Opening Settings or Check for Updates closes it. |
+| 1.2: Drag into the composer | NEEDS-HUMAN | Drag a file from Finder onto the open notch composer: the notch stays open. A plain click outside still closes it. |
+| 1.2: Pointer cursor | NEEDS-HUMAN | The pointing hand shows over session rows, the hover card, buttons, chips, the agents strip, subagent rows, tabs, pills, menus, markdown links and Approve, Deny and Reply. Text fields show the text cursor, and the arrow returns on leaving. |
+
 ## Build and installation
 
 - `xcodebuild build` passed.
