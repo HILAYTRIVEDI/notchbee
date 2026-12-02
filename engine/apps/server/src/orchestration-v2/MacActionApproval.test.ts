@@ -21,7 +21,7 @@ interface World {
   readonly written: Array<OrchestrationV2DomainEvent>;
 }
 
-const makeLayer = (world: World) => {
+const makeLayer = (world: World, options?: { readonly denyCooldownMs?: number }) => {
   const run = { id: "run-1", rootNodeId: "node-root" };
   const sink = {
     write: ({ events }: { readonly events: ReadonlyArray<OrchestrationV2DomainEvent> }) =>
@@ -61,7 +61,7 @@ const makeLayer = (world: World) => {
       approvalTurnItem: ({ requestId }: { requestId: string }) => `item-${requestId}`,
     },
   };
-  return MacActionApproval.layer.pipe(
+  return MacActionApproval.makeLayer(options).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(EventSink.EventSinkV2, sink as never),
@@ -82,17 +82,20 @@ const newWorld = (): World => ({
 const withService = <A>(
   world: World,
   use: (service: MacActionApproval.MacActionApprovalShape) => Effect.Effect<A>,
+  options?: { readonly denyCooldownMs?: number },
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
       return yield* use(yield* MacActionApproval.MacActionApprovalService);
-    }).pipe(Effect.provide(makeLayer(world))),
+    }).pipe(Effect.provide(makeLayer(world, options))),
   );
 
 const ask = {
   threadId,
-  summary: "Open app: Safari",
-  detail: 'Open and bring forward the app "Safari".',
+  label: "Open app",
+  payload: [{ label: "App", value: "Safari" }],
+  reason: "to show the docs",
+  isRawScript: false,
 };
 
 const requestFor = (world: World) => {
@@ -120,8 +123,15 @@ describe("MacActionApproval", () => {
           throw new Error("no approval item");
         }
         expect(item.payload.status).toBe("waiting");
-        expect(item.payload.appName).toBe("Open app: Safari");
-        expect(item.payload.reason).toContain("Safari");
+        expect(item.payload.appName).toBe("Open app");
+        expect(item.payload.reason).toBe("to show the docs");
+        expect(item.payload.macAction).toEqual({
+          label: "Open app",
+          payload: [{ label: "App", value: "Safari" }],
+          reason: "to show the docs",
+          isRawScript: false,
+        });
+        expect(request.nativeRequestRef?.nativeId.startsWith("mac-action:")).toBe(true);
         expect(item.payload.requestKind).toBe("mcp-elicitation");
         const node = world.written.find((event) => event.type === "node.updated");
         if (node?.type !== "node.updated") throw new Error("no node");
@@ -265,5 +275,53 @@ describe("MacActionApproval", () => {
     const outcome = await withService(world, (service) => service.request(ask));
     expect(outcome).toEqual({ status: "denied", reason: "no-active-turn" });
     expect(world.written).toHaveLength(0);
+  });
+
+  test("a fourth pending card on a thread is refused; another thread is not", async () => {
+    const world = newWorld();
+    await withService(world, (service) =>
+      Effect.gen(function* () {
+        const fibers = [];
+        for (let index = 0; index < MacActionApproval.MAC_ACTION_MAX_PENDING_PER_THREAD; index++) {
+          fibers.push(yield* Effect.forkChild(service.request(ask)));
+        }
+        yield* Effect.sleep("50 millis");
+        expect(yield* service.request(ask)).toEqual({
+          status: "denied",
+          reason: "too-many-pending",
+        });
+        // Answering one frees a slot.
+        const first = world.written.find((event) => event.type === "runtime-request.updated");
+        if (first?.type !== "runtime-request.updated") throw new Error("missing");
+        yield* service.resolve(first.payload.id, "accept");
+        yield* Fiber.join(fibers[0]!);
+        const next = yield* Effect.forkChild(service.request(ask));
+        yield* Effect.sleep("30 millis");
+        expect(next.pollUnsafe()).toBeUndefined();
+        yield* Fiber.interrupt(next);
+        for (const fiber of fibers.slice(1)) yield* Fiber.interrupt(fiber);
+      }),
+    );
+  });
+
+  test("a denial starts a cooldown on that thread, which then ends", async () => {
+    const world = newWorld();
+    await withService(
+      world,
+      (service) =>
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(service.request(ask));
+          yield* Effect.sleep("30 millis");
+          yield* service.resolve(requestFor(world).id, "decline");
+          expect(yield* Fiber.join(fiber)).toEqual({ status: "denied", reason: "declined" });
+          expect(yield* service.request(ask)).toEqual({ status: "denied", reason: "cooling-down" });
+          yield* Effect.sleep("300 millis");
+          const again = yield* Effect.forkChild(service.request(ask));
+          yield* Effect.sleep("30 millis");
+          expect(again.pollUnsafe()).toBeUndefined();
+          yield* Fiber.interrupt(again);
+        }),
+      { denyCooldownMs: 250 },
+    );
   });
 });

@@ -42,6 +42,26 @@ export class MacActionRunner extends Context.Service<
   }
 >()("t3/macActions/MacActionRunner") {}
 
+/**
+ * Kills the child and everything it started. The child leads its own process group (spawned
+ * `detached`), so a negative pid reaches `do shell script` children and the like too.
+ */
+export const killProcessGroup = (child: { readonly pid?: number | undefined; kill: (signal: NodeJS.Signals) => boolean }) => {
+  try {
+    if (child.pid !== undefined) {
+      process.kill(-child.pid, "SIGKILL");
+      return;
+    }
+  } catch {
+    // The group is already gone, or could not be signalled: fall back to the child itself.
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // Already exited.
+  }
+};
+
 const collect = (limit: number) => {
   const chunks: Array<Buffer> = [];
   let size = 0;
@@ -76,10 +96,12 @@ export const layer = Layer.succeed(
         const child = spawn(input.command, [...input.args], {
           stdio: ["ignore", "pipe", "pipe"],
           shell: false,
+          // Its own process group, so a timeout or interrupt can kill the whole tree.
+          detached: true,
         });
         const timer = setTimeout(() => {
           timedOut = true;
-          child.kill("SIGKILL");
+          killProcessGroup(child);
         }, input.timeoutMs);
         const finish = (result: Effect.Effect<MacProcessResult, MacProcessSpawnFailure>) => {
           if (settled) return;
@@ -113,7 +135,7 @@ export const layer = Layer.succeed(
           if (!settled) {
             settled = true;
             clearTimeout(timer);
-            child.kill("SIGKILL");
+            killProcessGroup(child);
           }
         });
       }),

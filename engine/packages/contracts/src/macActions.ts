@@ -44,3 +44,27 @@ export const MacActionsSettingsPatch = Schema.Struct({
 export const DEFAULT_MAC_ACTIONS_SETTINGS: MacActionsSettings = Schema.decodeSync(
   MacActionsSettings,
 )({});
+
+/** One labelled value of what a Mac action will run. */
+export const MacActionPayloadField = Schema.Struct({
+  label: Schema.String,
+  /** Verbatim: the exact script, text, input, URL or path. */
+  value: Schema.String,
+});
+export type MacActionPayloadField = typeof MacActionPayloadField.Type;
+
+/**
+ * What an approval card shows for a Mac action. Carried on the `approval_request` turn item as
+ * `macAction`; its presence marks the request as a Mac action (not an MCP elicitation).
+ */
+export const MacActionApprovalCard = Schema.Struct({
+  /** Short action name, such as "Open URL". */
+  label: Schema.String,
+  /** The exact payload that will run. Empty for actions with no parameters. */
+  payload: Schema.Array(MacActionPayloadField),
+  /** The agent's stated reason: one line, at most 300 characters. Not part of the payload. */
+  reason: Schema.optional(Schema.String),
+  /** True for raw AppleScript: the app must not offer banner or keyboard quick-approval. */
+  isRawScript: Schema.Boolean,
+});
+export type MacActionApprovalCard = typeof MacActionApprovalCard.Type;

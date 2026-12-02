@@ -3,7 +3,7 @@
  * run it. Nothing runs unless the user approved this exact call. Settings are read on every
  * call, and again after the user answers, because they can change while a card waits.
  */
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as MacActionApproval from "../orchestration-v2/MacActionApproval.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  cleanReason,
   disabledMessage,
   isMacToolEnabled,
   MAC_APPLESCRIPT_TOOL,
@@ -56,7 +57,11 @@ const denial = (
         ? "The approval was interrupted before the user answered. Nothing was run."
         : reason === "timed-out"
           ? "The user did not answer in time. Nothing was run."
-          : "There is no active turn to ask the user on. Nothing was run.",
+          : reason === "too-many-pending"
+            ? `Too many Mac action approvals are already waiting on this thread (${MacActionApproval.MAC_ACTION_MAX_PENDING_PER_THREAD}). Wait for the user to answer them, then try again. Nothing was run.`
+            : reason === "cooling-down"
+              ? "The user just denied a Mac action on this thread. Wait a few seconds, and only ask again if it is still needed. Nothing was run."
+              : "There is no active turn to ask the user on. Nothing was run.",
   );
 
 type Params = Readonly<Record<string, unknown>>;
@@ -111,6 +116,21 @@ const finish = (tool: "osascript" | "shortcuts", result: MacProcessResult, outpu
         )
       : Effect.succeed(output);
 
+/** The first `MAC_ACTION_MAX_OUTPUT_BYTES` of a file, without reading the rest. */
+export const readBounded = async (path: string): Promise<Buffer | undefined> => {
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(path, "r");
+    const buffer = Buffer.alloc(MAC_ACTION_MAX_OUTPUT_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, bytesRead);
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+};
+
 /**
  * `shortcuts run` hands its input and output over as files. They live in a private temporary
  * folder that goes away afterwards.
@@ -140,12 +160,7 @@ const runShortcut = Effect.fn("MacActionExecutor.runShortcut")(function* (
       "--",
       name,
     ]);
-    const written = yield* Effect.promise(() =>
-      readFile(outputPath).then(
-        (bytes) => bytes.subarray(0, MAC_ACTION_MAX_OUTPUT_BYTES),
-        () => undefined,
-      ),
-    );
+    const written = yield* Effect.promise(() => readBounded(outputPath));
     const output =
       written === undefined
         ? textOf(result)
@@ -194,13 +209,13 @@ export const runMacAction = Effect.fn("MacActionExecutor.runMacAction")(function
   // Listing only reads the user's own allowlist and runs nothing, so it needs no card.
   if (action.kind === "shortcut-list") return { output: yield* execute(action) };
 
+  const reason = cleanReason(input.reason);
   const outcome = yield* approvals.request({
     threadId: input.threadId,
-    summary: action.summary,
-    detail:
-      input.reason === undefined
-        ? action.detail
-        : `${action.detail}\n\nReason the agent gave: ${input.reason}`,
+    label: action.label,
+    payload: action.payload,
+    isRawScript: action.isRawScript,
+    ...(reason === undefined ? {} : { reason }),
   });
   if (outcome.status !== "approved") return yield* denial(outcome.reason);
 

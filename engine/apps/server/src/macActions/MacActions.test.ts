@@ -145,6 +145,27 @@ describe("argv", () => {
     expect(argvAfterSeparator(plan.args)[0]!.startsWith("/")).toBe(true);
   });
 
+  test("mailto keeps only subject and body and refuses attach", () => {
+    const href = (url: string) => {
+      const plan = planBuiltin("open_url", { url });
+      if (plan.kind !== "osascript") throw new Error("expected osascript");
+      return plan.payload[0]!.value;
+    };
+    expect(href("mailto:a@example.com?cc=b@example.com&subject=Hi%20there&bcc=c@example.com&body=Yo&from=x@y.z")).toBe(
+      "mailto:a@example.com?subject=Hi%20there&body=Yo",
+    );
+    expect(href("mailto:a@example.com?CC=b@example.com")).toBe("mailto:a@example.com");
+    expect(href("mailto:a@example.com")).toBe("mailto:a@example.com");
+    for (const url of [
+      "mailto:a@example.com?attach=/etc/passwd",
+      "mailto:a@example.com?subject=x&ATTACH=/etc/passwd",
+      "mailto:a@example.com?%61ttach=/etc/passwd",
+    ]) {
+      expect(() => planBuiltin("open_url", { url })).toThrow(MacActionInvalid);
+    }
+    expect(href("https://example.com/?cc=keep")).toBe("https://example.com/?cc=keep");
+  });
+
   test("parameters must be non-empty strings without NUL", () => {
     expect(() => planBuiltin("open_app", { name: "" })).toThrow(MacActionInvalid);
     expect(() => planBuiltin("open_app", { name: 3 })).toThrow(MacActionInvalid);
@@ -156,7 +177,8 @@ describe("argv", () => {
     const plan = planAppleScript({ script: source });
     if (plan.kind !== "osascript") throw new Error("expected osascript");
     expect(plan.args).toEqual(["-e", source]);
-    expect(plan.detail).toContain(source);
+    expect(plan.payload).toEqual([{ label: "Script", value: source }]);
+    expect(plan.isRawScript).toBe(true);
   });
 });
 

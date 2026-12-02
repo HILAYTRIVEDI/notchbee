@@ -28,7 +28,6 @@ import {
   isCompactionCommandMessage,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
-  promotedSubagentThreadId,
   MessageId,
   type NodeId,
   type ModelSelection,
@@ -193,11 +192,7 @@ import {
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
-import {
-  buildSubagentPromotionContext,
-  promotedSubagentTitle,
-  withPromotionContext,
-} from "./SubagentPromotion.ts";
+import { promoteNativeSubagent as promoteNativeSubagentThread } from "./NativeSubagentPromotion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -280,6 +275,16 @@ export class OrchestratorSubagentThreadReadOnlyError extends Schema.TaggedError<
 ) {
   override get message(): string {
     return "This subagent is run by its provider and cannot take messages. Message the parent thread instead.";
+  }
+}
+
+/** A message to a provider-native subagent that cannot be promoted. `reason` is meant for the user. */
+export class OrchestratorSubagentPromotionRefusedError extends Schema.TaggedError<OrchestratorSubagentPromotionRefusedError>()(
+  "OrchestratorSubagentPromotionRefusedError",
+  { commandId: CommandId, threadId: ThreadId, reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
   }
 }
 
@@ -370,6 +375,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandIdConflictError,
   OrchestratorSubagentThreadReadOnlyError,
+  OrchestratorSubagentPromotionRefusedError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
@@ -8735,199 +8741,66 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  /**
-   * A message to a provider-native subagent promotes it: an app-owned sub-session under the same
-   * parent, seeded with the native agent's history, takes the message instead. The twin's id comes
-   * from the native thread's, so a second message finds it. The parent gets a completed app-owned
-   * task for it, which is what lets the follow-up bookkeeping treat it like any delegated child.
-   */
-  const promoteNativeSubagent = Effect.fn("orchestrationV2.dispatch.promoteNativeSubagent")(
-    function* (
-      command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-      native: OrchestrationV2AppThread,
-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    ) {
-      const parentThreadId = native.lineage.parentThreadId;
-      const nativeNodeId = native.forkedFrom?.type === "node" ? native.forkedFrom.nodeId : undefined;
-      if (parentThreadId === null) {
-        return yield* new OrchestratorSubagentThreadReadOnlyError({
-          commandId: command.commandId,
-          threadId: command.threadId,
-        });
-      }
-      const promotedId = promotedSubagentThreadId(native.id);
-      if ((yield* findThread(promotedId)) !== null) {
-        return { threadId: promotedId, text: command.text, created: false as const };
-      }
-      const parent = yield* projectionStore
-        .getThreadRecords(parentThreadId, ["runs", "subagents", "providerTurns", "attempts"])
-        .pipe(mapDispatchError(command));
-      const nativeTask = parent.subagents.find(
-        (task) =>
-          task.origin === "provider_native" &&
-          (task.id === nativeNodeId || task.childThreadId === native.id),
-      );
-      const run =
-        parent.runs.find((candidate) => candidate.id === nativeTask?.runId) ??
-        parent.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
-      if (run === undefined || run.rootNodeId === null) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Subagent ${native.id} has no parent run to continue under.`,
-        });
-      }
-      const history = yield* projectionStore
-        .getThreadRecords(native.id, ["turnItems"])
-        .pipe(mapDispatchError(command));
-      const adapter = yield* providerAdapters.get(native.providerInstanceId).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorProviderAdapterError({
-              commandId: command.commandId,
-              providerInstanceId: native.providerInstanceId,
-              cause,
-            }),
-        ),
-      );
-      const now = yield* DateTime.now;
-      const title = promotedSubagentTitle(native.title);
-      const taskId = idAllocator.derive.delegatedTaskNode({
-        commandId: CommandId.make(`promote:${native.id}`),
-      });
-      const task: OrchestrationV2Subagent = {
-        id: taskId,
-        threadId: parentThreadId,
-        runId: run.id,
-        parentNodeId: nativeTask?.parentNodeId ?? run.rootNodeId,
-        origin: "app_owned",
-        createdBy: "user",
-        driver: adapter.driver,
-        providerInstanceId: native.providerInstanceId,
-        providerThreadId: null,
-        childThreadId: promotedId,
-        nativeTaskRef: null,
-        prompt: nativeTask?.prompt ?? "",
-        title,
-        model: native.modelSelection.model,
-        modelSelection: native.modelSelection,
-        // The twin's first run is this task's run; its result and status sync back when it ends.
-        status: "running",
-        result: null,
-        startedAt: now,
-        completedAt: null,
-        updatedAt: now,
-      };
-      const node: OrchestrationV2ExecutionNode = {
-        id: taskId,
-        threadId: parentThreadId,
-        runId: run.id,
-        parentNodeId: task.parentNodeId,
-        rootNodeId: run.rootNodeId,
-        kind: "subagent",
-        status: "running",
-        countsForRun: false,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        runtimeRequestId: null,
-        checkpointScopeId: null,
-        startedAt: now,
-        completedAt: null,
-      };
-      const turnItem: OrchestrationV2TurnItem = {
-        id: idAllocator.derive.delegatedTaskTurnItem({
-          commandId: CommandId.make(`promote:${native.id}`),
-        }),
-        threadId: parentThreadId,
-        runId: run.id,
-        nodeId: taskId,
-        providerThreadId: run.providerThreadId,
-        providerTurnId: providerTurnForRun(parent, run)?.id ?? null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: yield* nextTurnItemOrdinal(parent),
-        status: "running",
-        title,
-        startedAt: now,
-        completedAt: null,
-        updatedAt: now,
-        type: "subagent",
-        subagentId: taskId,
-        origin: "app_owned",
-        driver: adapter.driver,
-        providerInstanceId: native.providerInstanceId,
-        childThreadId: promotedId,
-        prompt: task.prompt,
-        result: null,
-      };
-      const child: OrchestrationV2AppThread = {
-        ...makeSubagentChildThread({
-          parentThread: parent.thread,
-          childThreadId: promotedId,
-          parentNodeId: taskId,
-          activeProviderThreadId: null,
-          providerInstanceId: native.providerInstanceId,
-          modelSelection: native.modelSelection,
-          title,
-          now,
-          createdBy: "user",
-          creationSource: command.creationSource,
-        }),
-        projectId: native.projectId,
-        branch: native.branch,
-        worktreePath: native.worktreePath,
-        runtimeMode: native.runtimeMode,
-        interactionMode: native.interactionMode,
-      };
-      const emitEvent = emit(events, command);
-      yield* emitEvent({
-        type: "thread.created",
-        threadId: promotedId,
-        driver: adapter.driver,
-        providerInstanceId: native.providerInstanceId,
-        occurredAt: now,
-        payload: child,
-      });
-      yield* emitEvent({
-        type: "node.updated",
-        threadId: parentThreadId,
-        runId: run.id,
-        nodeId: taskId,
-        occurredAt: now,
-        payload: node,
-      });
-      yield* emitEvent({
-        type: "subagent.updated",
-        threadId: parentThreadId,
-        runId: run.id,
-        nodeId: taskId,
-        occurredAt: now,
-        payload: task,
-      });
-      yield* emitEvent({
-        type: "turn-item.updated",
-        threadId: parentThreadId,
-        runId: run.id,
-        nodeId: taskId,
-        occurredAt: now,
-        payload: turnItem,
-      });
-      return {
-        threadId: promotedId,
-        created: true as const,
-        text: withPromotionContext(
-          buildSubagentPromotionContext({
-            title,
-            task: task.prompt,
-            result: nativeTask?.result ?? null,
-            items: history.turnItems,
+  /** See `NativeSubagentPromotion.ts`. */
+  const promoteNativeSubagent = (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    native: OrchestrationV2AppThread,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) =>
+    promoteNativeSubagentThread<
+      | OrchestratorSubagentThreadReadOnlyError
+      | OrchestratorSubagentPromotionRefusedError
+      | OrchestratorDispatchError
+      | OrchestratorProjectionError
+      | OrchestratorProviderAdapterError
+    >(
+      {
+        readOnlyError: (failed) =>
+          new OrchestratorSubagentThreadReadOnlyError({
+            commandId: failed.commandId,
+            threadId: failed.threadId,
           }),
-          command.text,
-        ),
-      };
-    },
-  );
+        refusedError: (failed, threadId, reason) =>
+          new OrchestratorSubagentPromotionRefusedError({
+            commandId: failed.commandId,
+            threadId,
+            reason,
+          }),
+        dispatchError: (failed, cause) =>
+          new OrchestratorDispatchError({
+            commandId: failed.commandId,
+            commandType: failed.type,
+            cause,
+          }),
+        findThread,
+        parentRecords: (failed, threadId) =>
+          projectionStore
+            .getThreadRecords(threadId, ["runs", "subagents", "providerTurns", "attempts"])
+            .pipe(mapDispatchError(failed)),
+        nativeRecords: (failed, threadId) =>
+          projectionStore
+            .getThreadRecords(threadId, ["runs", "turnItems"])
+            .pipe(mapDispatchError(failed)),
+        adapter: (failed, providerInstanceId) =>
+          providerAdapters.get(providerInstanceId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProviderAdapterError({
+                  commandId: failed.commandId,
+                  providerInstanceId,
+                  cause,
+                }),
+            ),
+          ),
+        idAllocator,
+        emit,
+        nextTurnItemOrdinal,
+        providerTurnForRun,
+      },
+      command,
+      native,
+      events,
+    );
 
   /**
    * Records a task that runs in a linked environment on its parent: the

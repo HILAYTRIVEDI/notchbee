@@ -12,6 +12,8 @@
  * always" count as one approval: nothing is remembered.
  */
 import {
+  type MacActionApprovalCard,
+  type MacActionPayloadField,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2RuntimeRequest,
@@ -37,19 +39,34 @@ export const MAC_ACTION_REQUEST_PREFIX = "mac-action";
 export const MAC_ACTION_APPROVAL_TIMEOUT = Duration.minutes(10);
 const WATCH_INTERVAL = Duration.seconds(1);
 
+/** At most this many Mac action cards wait on one thread. Further calls fail until one is answered. */
+export const MAC_ACTION_MAX_PENDING_PER_THREAD = 3;
+/** After the user denies a Mac action, the same thread cannot raise another for this long. */
+export const MAC_ACTION_DENY_COOLDOWN_MS = 5_000;
+
 export interface MacActionApprovalRequest {
   readonly threadId: ThreadId;
-  /** One line the card shows as the action, such as "Open app: Safari". */
-  readonly summary: string;
-  /** Everything the user needs to judge it: parameters, or the full script. */
-  readonly detail: string;
+  /** Short action name the card shows, such as "Open URL". */
+  readonly label: string;
+  /** Exactly what will run, verbatim. */
+  readonly payload: ReadonlyArray<MacActionPayloadField>;
+  /** The agent's reason: one line, at most 300 characters. */
+  readonly reason?: string;
+  /** Raw AppleScript: the app must not offer quick approval. */
+  readonly isRawScript: boolean;
 }
 
 export type MacActionApprovalOutcome =
   | { readonly status: "approved" }
   | {
       readonly status: "denied";
-      readonly reason: "declined" | "interrupted" | "timed-out" | "no-active-turn";
+      readonly reason:
+        | "declined"
+        | "interrupted"
+        | "timed-out"
+        | "no-active-turn"
+        | "too-many-pending"
+        | "cooling-down";
     };
 
 export interface MacActionApprovalShape {
@@ -73,9 +90,11 @@ export class MacActionApprovalService extends Context.Service<
 const isApproval = (decision: ProviderApprovalDecision | undefined) =>
   decision === "accept" || decision === "acceptForSession" || decision === "acceptAlways";
 
-export const layer = Layer.effect(
-  MacActionApprovalService,
-  Effect.gen(function* () {
+export const makeLayer = (options?: { readonly denyCooldownMs?: number }) => {
+  const denyCooldownMs = options?.denyCooldownMs ?? MAC_ACTION_DENY_COOLDOWN_MS;
+  return Layer.effect(
+    MacActionApprovalService,
+    Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -94,7 +113,7 @@ export const layer = Layer.effect(
       }
     };
 
-    const request = Effect.fn("MacActionApproval.request")(function* (input) {
+    const request = Effect.fn("MacActionApproval.request")(function* (input: MacActionApprovalRequest) {
       const context = yield* projections.getRunningTurnContext(input.threadId);
       const { run, providerThread, providerTurn } = context;
       const providerSessionId = providerThread?.providerSessionId ?? null;
@@ -149,6 +168,12 @@ export const layer = Layer.effect(
         createdAt,
         resolvedAt: null,
       };
+      const card: MacActionApprovalCard = {
+        label: input.label,
+        payload: input.payload,
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+        isRawScript: input.isRawScript,
+      };
       const turnItem: OrchestrationV2TurnItem = {
         id: idAllocator.derive.approvalTurnItem({ requestId }),
         threadId: input.threadId,
@@ -167,9 +192,11 @@ export const layer = Layer.effect(
         type: "approval_request",
         requestId,
         requestKind: "mcp-elicitation",
-        appName: input.summary,
-        reason: input.detail,
-        prompt: input.detail,
+        // Fallback text for clients that do not read `macAction`.
+        appName: input.label,
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+        prompt: input.payload.map((entry) => `${entry.label}: ${entry.value}`).join("\n"),
+        macAction: card,
       };
       const event = <Type extends OrchestrationV2DomainEvent["type"]>(
         type: Type,
@@ -274,18 +301,53 @@ export const layer = Layer.effect(
           : Deferred.succeed(pending, decision).pipe(Effect.as(true));
       });
 
-    return MacActionApprovalService.of({
-      // A failed read of the projection means no turn we can ask on: deny.
-      request: (input) =>
-        request(input).pipe(
+    // Per thread: cards waiting now, and when a denial's cooldown ends. The check and the count
+    // happen in one synchronous step, so concurrent calls cannot both take the last slot.
+    const pendingByThread = new Map<ThreadId, number>();
+    const cooldownUntil = new Map<ThreadId, number>();
+
+    const gated = (input: MacActionApprovalRequest): Effect.Effect<MacActionApprovalOutcome> =>
+      Effect.suspend(() => {
+        const now = Date.now();
+        const until = cooldownUntil.get(input.threadId);
+        if (until !== undefined) {
+          if (now < until) {
+            return Effect.succeed({ status: "denied", reason: "cooling-down" } as const);
+          }
+          cooldownUntil.delete(input.threadId);
+        }
+        const pending = pendingByThread.get(input.threadId) ?? 0;
+        if (pending >= MAC_ACTION_MAX_PENDING_PER_THREAD) {
+          return Effect.succeed({ status: "denied", reason: "too-many-pending" } as const);
+        }
+        pendingByThread.set(input.threadId, pending + 1);
+        const release = Effect.sync(() => {
+          const left = (pendingByThread.get(input.threadId) ?? 1) - 1;
+          if (left <= 0) pendingByThread.delete(input.threadId);
+          else pendingByThread.set(input.threadId, left);
+        });
+        return request(input).pipe(
+          // A failed read of the projection means no turn we can ask on: deny.
           Effect.catch(() =>
             Effect.succeed({
               status: "denied",
               reason: "no-active-turn",
             } as MacActionApprovalOutcome),
           ),
-        ),
-      resolve,
-    });
-  }),
-);
+          Effect.tap((outcome) =>
+            Effect.sync(() => {
+              if (outcome.status === "denied" && outcome.reason === "declined") {
+                cooldownUntil.set(input.threadId, Date.now() + denyCooldownMs);
+              }
+            }),
+          ),
+          Effect.ensuring(release),
+        );
+      });
+
+    return MacActionApprovalService.of({ request: gated, resolve });
+    }),
+  );
+};
+
+export const layer = makeLayer();

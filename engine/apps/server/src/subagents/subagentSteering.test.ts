@@ -16,10 +16,10 @@ import * as Schema from "effect/Schema";
 
 // The server's import graph requires native addons by path; point it at this package's modules.
 setEngineNativeDirectory(fileURLToPath(new URL("../..", import.meta.url)));
-const { makeClaudeQueryOptions } = await import(
+const { makeClaudeQueryOptions, claudeMcpQueryOverrides } = await import(
   "../orchestration-v2/Adapters/ClaudeAdapterV2.ts"
 );
-const { codexSubagentConfig, setCodexAppServerVersion } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
+const { codexSubagentConfig, codexThreadRuntimeParams } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
 const { buildCodexAdditionalContext } = await import("../provider/CodexDeveloperInstructions.ts");
 
 afterEach(() => setCurrentSubagentMode("sessions"));
@@ -154,6 +154,20 @@ describe("Claude", () => {
   });
 });
 
+describe("Claude Mac action pre-approval", () => {
+  test("read-only sandboxes still pre-approve mac tools, which have their own card", () => {
+    const mcpSession = { endpoint: "http://127.0.0.1:1/mcp", authorizationHeader: "Bearer x" };
+    const readOnly = claudeMcpQueryOverrides({ mcpSession, readOnlySandbox: true });
+    expect(readOnly.allowedTools).toContain("mcp__t3-code__mac_open_url");
+    expect(readOnly.allowedTools).toContain("mcp__t3-code__mac_run_applescript");
+    expect(readOnly.allowedTools).toContain("mcp__t3-code__mac_shortcut_run");
+    // Other T3 tools that are not read-only stay unapproved there.
+    expect(readOnly.allowedTools).not.toContain("mcp__t3-code__*");
+    const open = claudeMcpQueryOverrides({ mcpSession, readOnlySandbox: false });
+    expect(open.allowedTools).toContain("mcp__t3-code__*");
+  });
+});
+
 describe("Codex", () => {
   test("an older Codex gets the boolean flags", () => {
     for (const version of [undefined, null, "0.156.1", "0.168.9", "garbage"]) {
@@ -177,13 +191,42 @@ describe("Codex", () => {
     }
   });
 
-  test("the thread config follows the app-server version", () => {
-    setCodexAppServerVersion("0.169.0");
-    expect(codexSubagentConfig("sessions")).toHaveProperty(
+  const mcpSession = { endpoint: "http://127.0.0.1:1/mcp", authorizationHeader: "Bearer x" };
+
+  test("the thread config follows the version of its own app-server", () => {
+    const params = (appServerVersion: string | null) =>
+      codexThreadRuntimeParams({ threadId: null, mcpSession, appServerVersion }).config;
+    expect(params("0.169.0")).toHaveProperty(
       ["features.multi_agent_v2.disable_native_tools"],
       true,
     );
-    setCodexAppServerVersion(null);
-    expect(codexSubagentConfig("sessions")).toHaveProperty(["features.multi_agent_v2"], false);
+    // Another instance on an older Codex is unaffected by the first one's version.
+    expect(params(null)).toHaveProperty(["features.multi_agent_v2"], false);
+    expect(params("0.169.0")).toHaveProperty(
+      ["features.multi_agent_v2.disable_native_tools"],
+      true,
+    );
+  });
+
+  test("Mac action tools skip Codex's own MCP prompt from 0.169, because they ask on their own card", () => {
+    const server = (version: string | null) =>
+      codexThreadRuntimeParams({ threadId: null, mcpSession, appServerVersion: version }).config[
+        "mcp_servers.t3-code"
+      ] as { tools?: Record<string, { approval_mode: string }> };
+    const tools = server("0.169.0").tools ?? {};
+    expect(tools["mac_open_url"]).toEqual({ approval_mode: "approve" });
+    expect(tools["mac_run_applescript"]).toEqual({ approval_mode: "approve" });
+    // Nothing else is auto-approved.
+    expect(Object.keys(tools).every((name) => name.startsWith("mac_"))).toBe(true);
+    expect(server("0.168.0").tools).toBeUndefined();
+    expect(server(null).tools).toBeUndefined();
+  });
+
+  test("native subagents are only switched off when the engine MCP session is attached", () => {
+    const without = codexThreadRuntimeParams({ threadId: null, mcpSession: undefined }).config;
+    expect(without).not.toHaveProperty(["features.multi_agent"]);
+    expect(without).not.toHaveProperty(["features.multi_agent_v2"]);
+    const withSession = codexThreadRuntimeParams({ threadId: null, mcpSession }).config;
+    expect(withSession).toHaveProperty(["features.multi_agent"], false);
   });
 });

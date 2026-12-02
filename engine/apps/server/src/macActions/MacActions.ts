@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import {
   MAC_ACTION_BUILTIN_IDS,
   type MacActionBuiltinId,
+  type MacActionPayloadField,
   type MacActionsSettings,
 } from "@t3tools/contracts";
 
@@ -23,6 +24,14 @@ export const MAC_SHORTCUTS_LIST_TOOL = "mac_shortcuts_list";
 export const MAC_SHORTCUT_RUN_TOOL = "mac_shortcut_run";
 export const MAC_APPLESCRIPT_TOOL = "mac_run_applescript";
 export const macBuiltinToolName = (id: MacActionBuiltinId) => `mac_${id}` as const;
+
+/** Every Mac action tool name, for config that must name them (provider pre-approvals). */
+export const MAC_ACTION_TOOL_NAMES: ReadonlyArray<string> = [
+  ...MAC_ACTION_BUILTIN_IDS.map(macBuiltinToolName),
+  MAC_SHORTCUTS_LIST_TOOL,
+  MAC_SHORTCUT_RUN_TOOL,
+  MAC_APPLESCRIPT_TOOL,
+];
 
 export type MacToolName =
   | ReturnType<typeof macBuiltinToolName>
@@ -56,28 +65,29 @@ export const disabledMessage = (tool: string): string =>
 // ---------------------------------------------------------------- plans
 
 /** A validated action, ready to ask about and run. */
+export interface MacActionCardFields {
+  /** Short name of the action, such as "Open URL". */
+  readonly label: string;
+  /** What will run, verbatim: the full script, text, input, URL or path. Never abbreviated. */
+  readonly payload: ReadonlyArray<MacActionPayloadField>;
+  /** True for the raw AppleScript tool: the app must not allow quick approval for it. */
+  readonly isRawScript: boolean;
+}
+
 export type MacActionPlan =
-  | {
+  | (MacActionCardFields & {
       readonly kind: "osascript";
-      /** What the card shows as the action. */
-      readonly summary: string;
-      /** Parameters, or the whole script, for the user to judge. */
-      readonly detail: string;
       readonly args: ReadonlyArray<string>;
-    }
-  | {
+    })
+  | (MacActionCardFields & {
       readonly kind: "shortcut-run";
-      readonly summary: string;
-      readonly detail: string;
       readonly name: string;
       readonly input: string | undefined;
-    }
-  | {
+    })
+  | (MacActionCardFields & {
       readonly kind: "shortcut-list";
-      readonly summary: string;
-      readonly detail: string;
       readonly names: ReadonlyArray<string>;
-    };
+    });
 
 export class MacActionInvalid extends Error {
   readonly _tag = "MacActionInvalid";
@@ -98,7 +108,38 @@ const text = (value: unknown, field: string, options?: { readonly allowEmpty?: b
 
 const clip = (value: string, max: number) =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
-const oneLine = (value: string, max = 120) => clip(value.replace(/\s+/g, " ").trim(), max);
+const field = (label: string, value: string): MacActionPayloadField => ({ label, value });
+
+/** The agent's stated reason for the card: one line, at most 300 characters. */
+export const MAX_REASON_CHARS = 300;
+export const cleanReason = (value: string | undefined): string | undefined => {
+  const collapsed = value?.replace(/\s+/g, " ").trim();
+  return collapsed === undefined || collapsed === "" ? undefined : clip(collapsed, MAX_REASON_CHARS);
+};
+
+/**
+ * A `mailto:` link keeps only `subject` and `body`: other parameters (cc, bcc, from, ...) could
+ * redirect the mail, and `attach` could send a file off the Mac. Returns the link to open.
+ */
+export const sanitizeMailto = (parsed: URL): string => {
+  const kept: Array<string> = [];
+  for (const pair of parsed.search.replace(/^\?/, "").split("&")) {
+    if (pair === "") continue;
+    const rawKey = pair.split("=", 1)[0] ?? "";
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey.replace(/\+/g, " "));
+    } catch {
+      // Keep the raw key; it matches nothing below and is dropped.
+    }
+    key = key.trim().toLowerCase();
+    if (key === "attach" || key === "attachment") {
+      return invalid("mailto links with an attach parameter are not allowed.");
+    }
+    if (key === "subject" || key === "body") kept.push(pair);
+  }
+  return `mailto:${parsed.pathname}${kept.length > 0 ? `?${kept.join("&")}` : ""}`;
+};
 
 const osascript = (
   script: ReadonlyArray<string>,
@@ -233,8 +274,9 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
       const name = text(params.name, "name");
       return {
         kind: "osascript",
-        summary: `Open app: ${oneLine(name)}`,
-        detail: `Open and bring forward the app "${name}".`,
+        label: "Open app",
+        payload: [field("App", name)],
+        isRawScript: false,
         args: osascript(OPEN_APP_JXA, [name], "JavaScript"),
       };
     }
@@ -249,11 +291,14 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
       if (!(MAC_URL_SCHEMES as ReadonlyArray<string>).includes(parsed.protocol)) {
         return invalid("Only http, https and mailto links can be opened.");
       }
+      // What is shown is what is opened: the parsed form, with mailto reduced to subject and body.
+      const href = parsed.protocol === "mailto:" ? sanitizeMailto(parsed) : parsed.href;
       return {
         kind: "osascript",
-        summary: `Open link: ${oneLine(raw)}`,
-        detail: `Open ${raw} in the default app for it.`,
-        args: osascript(SCRIPTS.openUrl, [parsed.href]),
+        label: "Open URL",
+        payload: [field("URL", href)],
+        isRawScript: false,
+        args: osascript(SCRIPTS.openUrl, [href]),
       };
     }
     case "reveal_in_finder": {
@@ -261,39 +306,44 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
       if (!path.startsWith("/")) return invalid("path must be absolute, or start with ~/.");
       return {
         kind: "osascript",
-        summary: `Reveal in Finder: ${oneLine(path)}`,
-        detail: `Show ${path} in a Finder window.`,
+        label: "Reveal in Finder",
+        payload: [field("Path", path)],
+        isRawScript: false,
         args: osascript(SCRIPTS.revealInFinder, [path]),
       };
     }
     case "clipboard_get":
       return {
         kind: "osascript",
-        summary: "Read the clipboard",
-        detail: "Read the text currently on the clipboard and give it to the agent.",
+        label: "Read the clipboard",
+        payload: [],
+        isRawScript: false,
         args: osascript(SCRIPTS.clipboardGet, []),
       };
     case "clipboard_set": {
       const value = text(params.text, "text", { allowEmpty: true });
       return {
         kind: "osascript",
-        summary: `Set the clipboard: ${oneLine(value, 80)}`,
-        detail: `Replace the clipboard with this text:\n${value}`,
+        label: "Set the clipboard",
+        payload: [field("Text", value)],
+        isRawScript: false,
         args: osascript(SCRIPTS.clipboardSet, [value]),
       };
     }
     case "frontmost_app":
       return {
         kind: "osascript",
-        summary: "Read the frontmost app",
-        detail: "Read the name of the frontmost app and the title of its front window.",
+        label: "Read the frontmost app",
+        payload: [],
+        isRawScript: false,
         args: osascript(SCRIPTS.frontmostApp, []),
       };
     case "finder_selection":
       return {
         kind: "osascript",
-        summary: "Read the Finder selection",
-        detail: "Read the paths of the files and folders selected in Finder.",
+        label: "Read the Finder selection",
+        payload: [],
+        isRawScript: false,
         args: osascript(SCRIPTS.finderSelection, []),
       };
     case "media_control": {
@@ -301,8 +351,9 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
       const command = oneOf(params.command, MAC_MEDIA_COMMANDS, "command");
       return {
         kind: "osascript",
-        summary: `${app}: ${command}`,
-        detail: `Send "${command}" to ${app}.`,
+        label: "Control media",
+        payload: [field("App", app), field("Command", command)],
+        isRawScript: false,
         args: osascript(MEDIA_CONTROL_JXA, [app, command], "JavaScript"),
       };
     }
@@ -311,8 +362,9 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
       const body = text(params.body, "body", { allowEmpty: true });
       return {
         kind: "osascript",
-        summary: `Show a notification: ${oneLine(title, 80)}`,
-        detail: `Show a notification.\nTitle: ${title}\nBody: ${body}`,
+        label: "Show a notification",
+        payload: [field("Title", title), field("Body", body)],
+        isRawScript: false,
         args: osascript(SCRIPTS.notify, [title, body]),
       };
     }
@@ -323,9 +375,10 @@ export const planAppleScript = (params: Params): MacActionPlan => {
   const script = text(params.script, "script");
   return {
     kind: "osascript",
-    summary: `Run AppleScript: ${oneLine(script, 80)}`,
-    // The user approves exactly this text, so the whole script is the detail.
-    detail: `Run this AppleScript:\n${script}`,
+    label: "Run AppleScript",
+    // The user approves exactly this text.
+    payload: [field("Script", script)],
+    isRawScript: true,
     args: ["-e", script],
   };
 };
@@ -342,11 +395,9 @@ export const planShortcutRun = (config: MacActionsSettings, params: Params): Mac
     params.input === undefined ? undefined : text(params.input, "input", { allowEmpty: true });
   return {
     kind: "shortcut-run",
-    summary: `Run Shortcut: ${oneLine(name)}`,
-    detail:
-      input === undefined
-        ? `Run the Shortcut "${name}" with no input.`
-        : `Run the Shortcut "${name}" with this input:\n${input}`,
+    label: "Run Shortcut",
+    payload: [field("Shortcut", name), ...(input === undefined ? [] : [field("Input", input)])],
+    isRawScript: false,
     name,
     input,
   };
@@ -354,8 +405,9 @@ export const planShortcutRun = (config: MacActionsSettings, params: Params): Mac
 
 export const planShortcutList = (config: MacActionsSettings): MacActionPlan => ({
   kind: "shortcut-list",
-  summary: "List enabled Shortcuts",
-  detail: "List the names of the Shortcuts the user enabled for agents.",
+  label: "List enabled Shortcuts",
+  payload: [],
+  isRawScript: false,
   names: config.shortcuts,
 });
 

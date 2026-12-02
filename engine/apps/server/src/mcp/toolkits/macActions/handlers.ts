@@ -10,8 +10,6 @@ import {
 } from "../../../macActions/MacActions.ts";
 import { MacActionsToolkit } from "./tools.ts";
 
-const MAX_REASON_CHARS = 300;
-
 /**
  * Every Mac action acts as the calling thread: the approval card lands on it. The handler
  * checks the settings itself on each call (`runMacAction`); the tool list only follows them.
@@ -26,9 +24,7 @@ const handle = (tool: string) =>
         tool,
         params,
         threadId: thread.threadId,
-        ...(reason === undefined || reason.trim() === ""
-          ? {}
-          : { reason: reason.trim().slice(0, MAX_REASON_CHARS) }),
+        ...(reason === undefined ? {} : { reason }),
       });
     }),
   );

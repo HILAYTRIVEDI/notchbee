@@ -1,4 +1,5 @@
 import { loadClaudeSdk } from "../../provider/ClaudeSdk.ts";
+import { MAC_ACTION_TOOL_NAMES } from "../../macActions/MacActions.ts";
 import { providerSdkDirectory } from "@t3tools/shared/providerSdk";
 import { productName } from "@t3tools/contracts/engineBrand";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -1675,6 +1676,14 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__html_render",
 ];
 
+/**
+ * The engine's Mac action tools. Each call raises its own approval card in the notch, so Claude's
+ * own permission prompt on top would ask the user twice. Pre-approve them even in read-only
+ * sandboxes, where only annotated read-only tools are otherwise pre-approved.
+ */
+export const CLAUDE_MAC_ACTION_MCP_ALLOWED_TOOLS: ReadonlyArray<string> =
+  MAC_ACTION_TOOL_NAMES.map((tool) => `mcp__t3-code__${tool}`);
+
 // T3 waits can block for an hour; exceed Claude's default 60 s timeout.
 export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 
@@ -1694,7 +1703,7 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const mcpAllowedTools = input.readOnlySandbox
-    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+    ? [...CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS, ...CLAUDE_MAC_ACTION_MCP_ALLOWED_TOOLS]
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),

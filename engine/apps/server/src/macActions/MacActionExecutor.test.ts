@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 
 import * as MacActionApproval from "../orchestration-v2/MacActionApproval.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { runMacAction } from "./MacActionExecutor.ts";
+import { readBounded, runMacAction } from "./MacActionExecutor.ts";
 import { MacActionRunner, type MacProcessInput, type MacProcessResult } from "./MacActionRunner.ts";
 
 const threadId = ThreadId.make("thread-1");
@@ -100,15 +100,23 @@ describe("approval", () => {
     expect(Exit.isSuccess(exit) && exit.value.output).toBe("done");
     expect(h.asked).toHaveLength(1);
     expect(h.asked[0]!.threadId).toBe(threadId);
-    expect(h.asked[0]!.summary).toBe("Open app: Safari");
-    expect(h.asked[0]!.detail).toContain("Safari");
-    expect(h.asked[0]!.detail).toContain("to show the docs");
+    expect(h.asked[0]!.label).toBe("Open app");
+    expect(h.asked[0]!.payload).toEqual([{ label: "App", value: "Safari" }]);
+    expect(h.asked[0]!.reason).toBe("to show the docs");
+    expect(h.asked[0]!.isRawScript).toBe(false);
     expect(h.runs).toHaveLength(1);
     expect(h.runs[0]!.command).toBe("/usr/bin/osascript");
   });
 
   test("a denial runs nothing and says so", async () => {
-    for (const reason of ["declined", "interrupted", "timed-out", "no-active-turn"] as const) {
+    for (const reason of [
+      "declined",
+      "interrupted",
+      "timed-out",
+      "no-active-turn",
+      "too-many-pending",
+      "cooling-down",
+    ] as const) {
       const h = harness({ outcome: { status: "denied", reason } });
       const exit = await h.call("mac_open_app", { name: "Safari" });
       expect(failureMessage(exit)).toContain("Nothing was run");
@@ -143,8 +151,46 @@ describe("approval", () => {
     const h = harness({ config: { rawAppleScript: true } });
     const script = 'tell application "Finder"\nempty trash\nend tell';
     await h.call("mac_run_applescript", { script });
-    expect(h.asked[0]!.detail).toContain(script);
+    expect(h.asked[0]!.payload).toEqual([{ label: "Script", value: script }]);
+    expect(h.asked[0]!.isRawScript).toBe(true);
     expect(h.runs[0]!.args).toEqual(["-e", script]);
+  });
+
+  test("the card shows the parsed URL that opens, never the raw text, and the reason apart", async () => {
+    const h = harness({});
+    await h.call(
+      "mac_open_url",
+      { url: "  https://EXAMPLE.com/a b  " },
+      { reason: `${"x".repeat(200)}\n\n  line two ${"y".repeat(200)}` },
+    );
+    expect(h.asked[0]!.payload).toEqual([{ label: "URL", value: "https://example.com/a%20b" }]);
+    expect(h.runs[0]!.args.at(-1)).toBe("https://example.com/a%20b");
+    expect(h.asked[0]!.reason!.length).toBeLessThanOrEqual(300);
+    expect(h.asked[0]!.reason).not.toContain("\n");
+  });
+
+  test("clipboard text, notification fields and Shortcut input are sent whole", async () => {
+    const long = "z".repeat(5000);
+    const h = harness({ config: { shortcuts: ["Morning"] } });
+    await h.call("mac_clipboard_set", { text: long });
+    await h.call("mac_notify", { title: "T", body: "B\nC" });
+    await h.call("mac_shortcut_run", { name: "Morning", input: long });
+    expect(h.asked[0]!.payload).toEqual([{ label: "Text", value: long }]);
+    expect(h.asked[1]!.payload).toEqual([
+      { label: "Title", value: "T" },
+      { label: "Body", value: "B\nC" },
+    ]);
+    expect(h.asked[2]!.payload).toEqual([
+      { label: "Shortcut", value: "Morning" },
+      { label: "Input", value: long },
+    ]);
+  });
+
+  test("a rate-limited call says why and runs nothing", async () => {
+    const h = harness({ outcome: { status: "denied", reason: "too-many-pending" } });
+    const exit = await h.call("mac_open_app", { name: "Safari" });
+    expect(failureMessage(exit)).toContain("Too many Mac action approvals");
+    expect(h.runs).toHaveLength(0);
   });
 
   test("a call invalid on its face never reaches the user", async () => {
@@ -292,5 +338,26 @@ describe("failures", () => {
     const h = harness({ run: () => ({ ...ok("lots"), truncated: true }) });
     const exit = await h.call("mac_clipboard_get", {});
     expect(Exit.isSuccess(exit) && exit.value.output).toContain("Output was cut");
+  });
+});
+
+describe("Shortcut output", () => {
+  test("reads at most 64 KiB of the output file", async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const folder = await mkdtemp(join(tmpdir(), "notchbee-test-"));
+    try {
+      const big = join(folder, "big");
+      await writeFile(big, Buffer.alloc(5 * 1024 * 1024, 0x61));
+      const bytes = await readBounded(big);
+      expect(bytes?.length).toBe(64 * 1024);
+      const small = join(folder, "small");
+      await writeFile(small, "hello");
+      expect((await readBounded(small))?.toString()).toBe("hello");
+      expect(await readBounded(join(folder, "missing"))).toBeUndefined();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 });

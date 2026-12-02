@@ -78,6 +78,7 @@ import {
 } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
+import { MacActionApprovalCard } from "./macActions.ts";
 import {
   TurnTokenUsage,
   ToolActivitySurface,
@@ -1736,6 +1737,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     reason: Schema.optional(Schema.String),
     fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
     appName: Schema.optional(Schema.String),
+    /** Set on approvals for Mac actions (engine-owned `mac_*` tools); see `MacActionApprovalCard`. */
+    macAction: Schema.optional(MacActionApprovalCard),
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
   }),
   Schema.Struct({
@@ -2579,6 +2582,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     reason: Schema.optional(Schema.String),
     fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
     appName: Schema.optional(Schema.String),
+    /** Set on approvals for Mac actions (engine-owned `mac_*` tools); see `MacActionApprovalCard`. */
+    macAction: Schema.optional(MacActionApprovalCard),
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
   }),
   Schema.Struct({
