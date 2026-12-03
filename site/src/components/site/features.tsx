@@ -50,6 +50,16 @@ const FEATURES: Feature[] = [
     },
   },
   {
+    id: "agents",
+    title: ["Run agents in parallel, ", "talk to each one."],
+    body: "Ask for a team and every helper becomes its own session, with a live status chip in the thread. Open any of them to watch it work or send it a follow-up, even after it has finished.",
+    video: {
+      ...media("agents"),
+      label: "A thread splits a mobile layout check across three agents, then one agent opens as its own session with a follow-up typed in.",
+      aspect: 1038 / 1264,
+    },
+  },
+  {
     id: "glow",
     title: ["It glows while ", "your agents work."],
     body: "A comet of light runs along the edge of the notch for as long as a session is running. No spinner, no extra window. Just a glance at the top of your screen.",
@@ -83,6 +93,16 @@ const FEATURES: Feature[] = [
       aspect: 1240 / 1200,
       notch: notch(425, 620, 600),
       focus: { x: 0.1, y: 0.19, w: 0.8, h: 0.19, caption: "Approve ⌘↵ or deny" },
+    },
+  },
+  {
+    id: "mac",
+    title: ["Let agents act on your Mac, ", "with your say-so."],
+    body: "Agents can ask to open apps and links, draft an email in Gmail or Mail, use the clipboard, reveal files in Finder, control music or run the Shortcuts you allow. The card shows exactly what will run, and nothing happens until you approve it. Every time.",
+    video: {
+      ...media("mac-actions"),
+      label: "A Mac action card asks to open a Gmail compose link to draft a summary email, with Deny and Approve buttons.",
+      aspect: 1038 / 1264,
     },
   },
   {
@@ -147,7 +167,7 @@ const FEATURES: Feature[] = [
   {
     id: "glance",
     title: ["Hover to see ", "every session."],
-    body: "Point at the notch to see what’s running, what’s waiting and what’s finished. The session that needs you is always first.",
+    body: "Point at the notch to see what’s running, what’s waiting and what’s finished. The session that needs you is always first. Once open, the notch stays put until you click outside it, press the chevron or hit Esc.",
     video: {
       ...media("hover"),
       label: "Hovering the notch opens a list of sessions with All sessions and New buttons.",
