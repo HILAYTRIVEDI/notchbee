@@ -21,7 +21,7 @@ const geistMono = Geist_Mono({
 
 const TITLE = "Notchbee: your coding agents, in the notch";
 const DESCRIPTION =
-  "Run Claude and Codex sessions from your MacBook's notch. Notchbee 1.1.0 adds attachments, macOS notifications and usage at a glance.";
+  "Run Claude and Codex sessions from your MacBook's notch. Notchbee 1.2.0 adds parallel agents you can message and Mac actions you approve one by one.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -33,7 +33,7 @@ export const metadata: Metadata = {
     url: "/",
     title: TITLE,
     description: DESCRIPTION,
-    images: [{ url: "/og.png", width: 1200, height: 630, alt: "Notchbee 1.1.0: your coding agents, in the notch." }],
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: "Notchbee: your coding agents, in the notch." }],
   },
   twitter: {
     card: "summary_large_image",

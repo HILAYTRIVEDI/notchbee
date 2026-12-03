@@ -2,9 +2,9 @@ import { ArrowUpRight } from "lucide-react";
 import { RELEASE_URL, VERSION } from "./site-links";
 
 const ITEMS = [
-  { title: "Attachments", body: "Drag, paste or click the paperclip.", href: "#attach" },
-  { title: "Notifications", body: "macOS banners when you’re not looking.", href: "#notify" },
-  { title: "Usage at a glance", body: "Your limits, one pill per provider.", href: "#usage" },
+  { title: "Parallel agents", body: "Open any helper and message it.", href: "#agents" },
+  { title: "Mac actions", body: "Links, emails, Shortcuts. You approve each one.", href: "#mac" },
+  { title: "Stays open", body: "Closes on a click outside, the chevron or Esc.", href: "#glance" },
 ];
 
 /** A compact strip of what the latest release added, linking to its notes. */
