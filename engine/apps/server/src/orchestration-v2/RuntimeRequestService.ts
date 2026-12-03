@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as MacActionApproval from "./MacActionApproval.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
@@ -67,12 +68,15 @@ export class RuntimeRequestServiceV2 extends Context.Service<
 export const layer: Layer.Layer<
   RuntimeRequestServiceV2,
   never,
-  ProjectionStore.ProjectionStoreV2 | ProviderSessionManager.ProviderSessionManagerV2
+  | ProjectionStore.ProjectionStoreV2
+  | ProviderSessionManager.ProviderSessionManagerV2
+  | MacActionApproval.MacActionApprovalService
 > = Layer.effect(
   RuntimeRequestServiceV2,
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const macActions = yield* MacActionApproval.MacActionApprovalService;
 
     return RuntimeRequestServiceV2.of({
       respond: Effect.fn("RuntimeRequestService.respond")(
@@ -106,6 +110,8 @@ export const layer: Layer.Layer<
               requestId: input.requestId,
             });
           }
+          // A Mac action's approval is waiting in this process; the provider session never saw it.
+          if (yield* macActions.resolve(input.requestId, input.decision)) return;
           const session = yield* sessions.get(input.providerSessionId);
           if (Option.isNone(session)) {
             return yield* new RuntimeRequestResponseExecutionError({

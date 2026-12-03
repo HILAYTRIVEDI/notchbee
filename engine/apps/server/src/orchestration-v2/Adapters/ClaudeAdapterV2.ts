@@ -1,4 +1,5 @@
 import { loadClaudeSdk } from "../../provider/ClaudeSdk.ts";
+import { MAC_ACTION_TOOL_NAMES } from "../../macActions/MacActions.ts";
 import { providerSdkDirectory } from "@t3tools/shared/providerSdk";
 import { productName } from "@t3tools/contracts/engineBrand";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -96,6 +97,7 @@ import {
   defaultInstanceIdForDriver,
   isCompactionCommandMessage,
   type ModelSelection,
+  type SubagentMode,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderCapabilities,
@@ -201,6 +203,11 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  CLAUDE_NATIVE_SUBAGENT_TOOLS,
+  getCurrentMacActionsEnabled,
+  getCurrentSubagentMode,
+  macActionsInstructions,
+  subagentSessionInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
@@ -1419,6 +1426,9 @@ export function makeClaudeQueryOptions(input: {
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
+  /** The `subagents.mode` setting; `sessions` steers subagents to `delegate_task`. */
+  readonly subagentMode?: SubagentMode;
+  readonly macActionsEnabled?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -1487,6 +1497,18 @@ export function makeClaudeQueryOptions(input: {
           env: { ...compactQuerySettings?.env, ENABLE_TOOL_SEARCH: input.toolSearchOverride },
         } as ClaudeSdkSettings);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+  const subagentMode = input.subagentMode ?? getCurrentSubagentMode();
+  const macActions = macActionsInstructions(
+    input.macActionsEnabled ?? getCurrentMacActionsEnabled(),
+  );
+  // Native subagents cannot take messages. They are switched off only where `delegate_task` exists.
+  const subagentSessions = input.mcpServers !== undefined && subagentMode === "sessions";
+  const disallowedTools = [
+    ...(input.disallowedTools ?? []),
+    ...(subagentSessions
+      ? CLAUDE_NATIVE_SUBAGENT_TOOLS.filter((tool) => !input.disallowedTools?.includes(tool))
+      : []),
+  ];
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -1507,7 +1529,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(disallowedTools.length === 0 ? {} : { disallowedTools }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -1544,6 +1566,8 @@ export function makeClaudeQueryOptions(input: {
           (input.mcpServers === undefined
             ? ""
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+              (subagentSessions ? `\n${subagentSessionInstructions(subagentMode)}\n` : "") +
+              (macActions ? `\n${macActions}\n` : "") +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               (deviceInstructions
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
@@ -1659,6 +1683,14 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__html_render",
 ];
 
+/**
+ * The engine's Mac action tools. Each call raises its own approval card in the notch, so Claude's
+ * own permission prompt on top would ask the user twice. Pre-approve them even in read-only
+ * sandboxes, where only annotated read-only tools are otherwise pre-approved.
+ */
+export const CLAUDE_MAC_ACTION_MCP_ALLOWED_TOOLS: ReadonlyArray<string> =
+  MAC_ACTION_TOOL_NAMES.map((tool) => `mcp__t3-code__${tool}`);
+
 // T3 waits can block for an hour; exceed Claude's default 60 s timeout.
 export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 
@@ -1678,7 +1710,7 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const mcpAllowedTools = input.readOnlySandbox
-    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+    ? [...CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS, ...CLAUDE_MAC_ACTION_MCP_ALLOWED_TOOLS]
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),

@@ -1,3 +1,4 @@
+import type { SubagentMode } from "@t3tools/contracts";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
@@ -5,6 +6,10 @@ import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_SECTIONS,
+  getCurrentMacActionsEnabled,
+  getCurrentSubagentMode,
+  macActionsInstructions,
+  subagentSessionInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
@@ -41,8 +46,12 @@ export interface CodexRuntimeInfo {
 export function buildCodexAdditionalContext(
   runtime: CodexRuntimeInfo,
   toolsAvailable: boolean | T3CodeToolAvailability = true,
+  subagentMode: SubagentMode = getCurrentSubagentMode(),
+  macActionsEnabled: boolean = getCurrentMacActionsEnabled(),
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
   const tools = toolInstructions(toolsAvailable);
+  const subagents = subagentSessionInstructions(subagentMode);
+  const macActions = macActionsInstructions(macActionsEnabled);
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
@@ -55,6 +64,10 @@ export function buildCodexAdditionalContext(
       kind: "application",
       value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
     },
+    ...(subagents ? { t3_code_subagents: { kind: "application" as const, value: subagents } } : {}),
+    ...(macActions
+      ? { t3_code_mac_actions: { kind: "application" as const, value: macActions } }
+      : {}),
     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
   };
 }

@@ -246,6 +246,16 @@ public indirect enum WireValue: Codable, Sendable, Equatable {
 
     public static func number(_ value: Int) -> Self { .number(Decimal(value)) }
 
+    /// Every string inside the value, however deeply nested.
+    public var strings: [String] {
+        switch self {
+        case .string(let value): [value]
+        case .array(let values): values.flatMap(\.strings)
+        case .object(let fields): fields.values.flatMap(\.strings)
+        default: []
+        }
+    }
+
     public func decoded<T: Decodable>(_ type: T.Type) -> T? {
         guard let data = try? JSONEncoder().encode(self) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)

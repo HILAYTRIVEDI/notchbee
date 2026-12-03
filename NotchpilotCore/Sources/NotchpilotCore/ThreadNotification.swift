@@ -20,6 +20,10 @@ public enum ThreadNotificationKind: String, CaseIterable, Sendable {
 
     private static func approvalBody(subject: String, request: ApprovalRequest?) -> String {
         guard let request else { return "\(subject) needs approval" }
+        // A Mac action's payload never goes in a banner: it is long, exact, and must be read in the notch.
+        if let mac = request.macAction {
+            return "\(subject) wants to run a Mac action (\(clip(mac.label.revealingHiddenCharacters.split(whereSeparator: \.isWhitespace).joined(separator: " "), to: 32))). Review it in the notch."
+        }
         let tool = clip(request.toolName.split(whereSeparator: \.isWhitespace).joined(separator: " "), to: 32)
         let trimmed = request.command.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = String(clip(trimmed, to: 120).map { $0.isNewline ? " " : $0 })
@@ -59,9 +63,9 @@ public struct ThreadNotification: Equatable, Sendable {
     public static func event(_ event: AppEvent, previous: StateSnapshot, current: StateSnapshot) -> Self? {
         switch event {
         case .approvalRequested(let request):
-            return .init(kind: .approval, threadID: request.threadId, requestID: request.id)
+            return .init(kind: .approval, threadID: request.sessionThreadId, requestID: request.id)
         case .userInputRequested(let request):
-            return .init(kind: .input, threadID: request.threadId, requestID: request.id)
+            return .init(kind: .input, threadID: request.sessionThreadId, requestID: request.id)
         case .sessionUpdated(let session):
             guard !session.isArchived, let old = previous.sessions.first(where: { $0.id == session.id }),
                   old.status != session.status else { return nil }
@@ -86,9 +90,9 @@ public struct ThreadNotification: Equatable, Sendable {
         guard enabled, !visible, !responding, state.connection == .connected else { return false }
         switch kind {
         case .approval:
-            return state.pendingApprovals.contains { $0.id == requestID && $0.threadId == threadID }
+            return state.pendingApprovals.contains { $0.id == requestID && $0.concerns(threadID) }
         case .input:
-            return state.pendingUserInputs.contains { $0.id == requestID && $0.threadId == threadID }
+            return state.pendingUserInputs.contains { $0.id == requestID && $0.concerns(threadID) }
         case .completion, .failure:
             let status: SessionSummary.Status = kind == .completion ? .completed : .failed
             return state.sessions.contains { $0.id == threadID && $0.status == status && !$0.isArchived }

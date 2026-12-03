@@ -33,6 +33,10 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import {
+  setCurrentMacActionsEnabled,
+  setCurrentSubagentMode,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -287,6 +291,16 @@ export class ServerSettingsService extends Context.Service<
   ) => layerTest(overrides, managedPolicy);
 }
 
+/**
+ * Adapters outside the server package read `subagents.mode` from here, so every settings read
+ * (the MCP auth path reads it per request) keeps it current.
+ */
+const publishSubagentMode = (settings: ServerSettings) =>
+  Effect.sync(() => {
+    setCurrentSubagentMode(settings.subagents.mode);
+    setCurrentMacActionsEnabled(settings.macActions.enabled);
+  });
+
 const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   overrides: DeepPartial<ServerSettings> = {},
   managedPolicy?: ManagedPolicySummary,
@@ -304,8 +318,12 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       : {}),
   });
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
+  yield* publishSubagentMode(initialSettings);
   const writeSemaphore = yield* Semaphore.make(1);
-  const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
+  const getSettings = Ref.get(currentSettingsRef).pipe(
+    Effect.map(resolveTextGenerationProvider),
+    Effect.tap(publishSubagentMode),
+  );
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
@@ -934,8 +952,11 @@ const make = Effect.gen(function* () {
   const getSettingsFromCache = Cache.get(settingsCache, cacheKey).pipe(
     Effect.map((loaded) => loaded.settings),
   );
+  // Every load, startup included, publishes the subagent mode: the first turn after launch must
+  // not read the module default before any settings read has happened.
   const reloadSettings = Cache.invalidate(settingsCache, cacheKey).pipe(
     Effect.andThen(Cache.get(settingsCache, cacheKey)),
+    Effect.tap((loaded) => publishSubagentMode(loaded.settings)),
   );
 
   const materializeSettingsSecrets = Effect.fn("serverSettings.materializeSettingsSecrets")(
@@ -1366,13 +1387,13 @@ const make = Effect.gen(function* () {
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
-    getSettings: getMaterializedSettings,
+    getSettings: getMaterializedSettings.pipe(Effect.tap(publishSubagentMode)),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
           Effect.as(applyServerSettingsPatch(current, patch)),
         ),
-      ),
+      ).pipe(Effect.tap(publishSubagentMode)),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {

@@ -50,8 +50,15 @@ public struct UserInputRequest: Identifiable, Sendable, Equatable {
     public let threadId: String
     public let sessionName: String
     public let questions: [UserInputQuestion]
+    /// For a question asked inside a subagent: the listed thread that started it. `threadId` stays the
+    /// subagent's own, because that is where the answer goes.
+    public let parentThreadId: String?
+    public let subagentName: String?
 
-    public init(id: String, threadId: String, sessionName: String, questions: [UserInputQuestion]) {
+    public init(id: String, threadId: String, sessionName: String, questions: [UserInputQuestion],
+                parentThreadId: String? = nil, subagentName: String? = nil) {
+        self.parentThreadId = parentThreadId
+        self.subagentName = subagentName
         self.id = id
         self.threadId = threadId
         self.sessionName = sessionName
@@ -135,4 +142,9 @@ public struct UserInputDraft: Sendable, Equatable {
             answer(for: question).map { (question.id, $0) }
         }, uniquingKeysWith: { first, _ in first })
     }
+}
+
+public extension UserInputRequest {
+    var sessionThreadId: String { parentThreadId ?? threadId }
+    func concerns(_ threadID: String?) -> Bool { threadID != nil && (threadId == threadID || sessionThreadId == threadID) }
 }

@@ -2,6 +2,7 @@ import { productName } from "@t3tools/contracts/engineBrand";
 import {
   type AuthMcpClientAccess,
   type EnvironmentId,
+  type MacActionsSettings,
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   PreviewAutomationUnavailableError,
@@ -14,6 +15,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+import { isMacToolEnabled } from "../macActions/MacActions.ts";
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -132,6 +134,8 @@ export interface McpInvocationScope {
   readonly client: McpClientCaller | undefined;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
+  /** The Mac actions settings as of this request; without it no Mac action is advertised. */
+  readonly macActions?: MacActionsSettings;
 }
 
 /**
@@ -172,6 +176,18 @@ export const hiddenWhileLinksOff = (): boolean => {
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.linkedEnvironments !== false;
 };
+
+/**
+ * `McpSchema.EnabledWhen` for a Mac action tool: advertised only while the settings read for
+ * this request enable it. Handlers check again when called, since settings change mid-session.
+ */
+export const macToolEnabledWhen =
+  (tool: string) =>
+  (): boolean => {
+    const fiber = Fiber.getCurrent();
+    const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+    return scope?.macActions !== undefined && isMacToolEnabled(scope.macActions, tool);
+  };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError

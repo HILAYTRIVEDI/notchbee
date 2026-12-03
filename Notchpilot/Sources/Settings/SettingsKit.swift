@@ -77,13 +77,15 @@ final class ServerSettingsModel {
         set(key, value)
     }
 
-    func set(_ key: String, _ value: WireValue, extra: [String: WireValue] = [:]) {
+    /// `patch` is what goes on the wire when it differs from the whole `value` kept locally, such as one changed key
+    /// of an object the server merges.
+    func set(_ key: String, _ value: WireValue, patch wirePatch: WireValue? = nil, extra: [String: WireValue] = [:]) {
         guard let backend = backend() else { failure = "Connect to the server to change settings."; return }
         let previous = settings.values
         settings.values[key] = value
         for (extraKey, extraValue) in extra { settings.values[extraKey] = extraValue }
         var patch = extra
-        patch[key] = value
+        patch[key] = wirePatch ?? value
         Task {
             do {
                 try await backend.updateServerSettings(patch)
@@ -198,7 +200,7 @@ struct ServerToggleRow: View {
     var body: some View {
         SettingsRow(title: title, help: help, onReset: model.isDefault(key) ? nil : { model.reset(key) }) {
             Toggle(title, isOn: Binding(get: { model.bool(key) }, set: { model.set(key, .bool($0)) }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .labelsHidden().toggleStyle(.switch).controlSize(.small).clickableCursor()
         }
     }
 }
@@ -226,7 +228,7 @@ struct ServerChoiceRow: View {
                 if let unsetLabel { Text(unsetLabel).tag("") }
                 ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
             }
-            .labelsHidden().frame(width: 190)
+            .labelsHidden().frame(width: 190).clickableCursor()
         }
     }
 }
@@ -278,7 +280,7 @@ struct AppToggleRow: View {
 
     var body: some View {
         SettingsRow(title: title, help: help, onReset: value == defaultValue ? nil : { value = defaultValue }) {
-            Toggle(title, isOn: $value).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            Toggle(title, isOn: $value).labelsHidden().toggleStyle(.switch).controlSize(.small).clickableCursor()
         }
     }
 }
@@ -323,6 +325,6 @@ struct ModelSelectionPicker: View {
                 }
             }
         }
-        .labelsHidden().frame(width: 230)
+        .labelsHidden().frame(width: 230).clickableCursor()
     }
 }

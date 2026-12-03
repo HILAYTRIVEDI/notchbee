@@ -1,0 +1,649 @@
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+index 3662f53..718ed75 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -78,7 +78,7 @@ import type {
+   ProviderTurnId,
+   ProviderInstanceId,
+   RuntimeMode,
+-  type SubagentMode,
++  SubagentMode,
+   ThreadId,
+ } from "@t3tools/contracts";
+ import { getCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
+@@ -1394,13 +1394,46 @@ export const CODEX_THREAD_CONFIG = {
+   "features.concurrent_reasoning_summaries": true,
+ } as const;
+ 
++/**
++ * The first Codex release `features.multi_agent_v2.disable_native_tools` is known to remove the
++ * spawn tools on. From 0.169 a model's catalog entry can pin multi-agent v2 on, and then neither
++ * `features.multi_agent` nor a boolean `features.multi_agent_v2` has any effect: the agent still
++ * has `spawn_agent`. Older releases only know the boolean, and reject a table in its place.
++ */
++const CODEX_MULTI_AGENT_V2_TABLE_SINCE = [0, 169, 0] as const;
++
++/** The version of the Codex app-server last initialized, for config that depends on it. */
++let codexAppServerVersion: string | null = null;
++
++export const setCodexAppServerVersion = (version: string | null | undefined) => {
++  codexAppServerVersion = version ?? null;
++};
++
++export function codexSupportsMultiAgentV2Table(version: string | null | undefined): boolean {
++  const parts = /^(\d+)\.(\d+)\.(\d+)/u.exec(version ?? "")?.slice(1).map(Number);
++  if (parts === undefined || parts.length !== 3) return false;
++  for (const [index, since] of CODEX_MULTI_AGENT_V2_TABLE_SINCE.entries()) {
++    const part = parts[index] ?? 0;
++    if (part !== since) return part > since;
++  }
++  return true;
++}
++
+ /**
+  * In `sessions` mode Codex's own subagent tools (`spawn_agent` and friends) are switched off for
+- * the thread, so parallel work goes through `delegate_task`. Both generations of the flag are
+- * set; a Codex that does not know one ignores it.
++ * the thread, so parallel work goes through `delegate_task`. A Codex that does not know a key
++ * ignores it. With a version that supports it, the v2 table replaces the v2 boolean (the two
++ * cannot both be set), because only the table removes the tools there.
+  */
+-export const codexSubagentConfig = (mode: SubagentMode): Readonly<Record<string, boolean>> =>
+-  mode === "sessions" ? { "features.multi_agent": false, "features.multi_agent_v2": false } : {};
++export const codexSubagentConfig = (
++  mode: SubagentMode,
++  version: string | null | undefined = codexAppServerVersion,
++): Readonly<Record<string, boolean>> =>
++  mode !== "sessions"
++    ? {}
++    : codexSupportsMultiAgentV2Table(version)
++      ? { "features.multi_agent": false, "features.multi_agent_v2.disable_native_tools": true }
++      : { "features.multi_agent": false, "features.multi_agent_v2": false };
+ 
+ // T3 waits can block for an hour; keep Codex's MCP timeout above that.
+ const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
+@@ -1744,6 +1777,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 }),
+               );
+             const version = userAgent && /\/(\S+)/u.exec(userAgent)?.[1];
++            if (version) setCodexAppServerVersion(version);
+             const advisory =
+               version && adapterOptions.compatibility
+                 ? yield* adapterOptions.compatibility(version)
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index d8ef85f..9f18785 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -28,6 +28,7 @@ import {
+   isCompactionCommandMessage,
+   isOrchestrationV2WorkActive,
+   isProviderNativeSubagentThread,
++  promotedSubagentThreadId,
+   MessageId,
+   type NodeId,
+   type ModelSelection,
+@@ -192,6 +193,11 @@ import {
+   ThreadForkServiceV2,
+ } from "./ThreadForkService.ts";
+ import { planThreadDeletion } from "./ThreadDeletion.ts";
++import {
++  buildSubagentPromotionContext,
++  promotedSubagentTitle,
++  withPromotionContext,
++} from "./SubagentPromotion.ts";
+ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+ import * as ServerSettings from "../serverSettings.ts";
+ 
+@@ -8729,6 +8735,200 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+     });
+   });
+ 
++  /**
++   * A message to a provider-native subagent promotes it: an app-owned sub-session under the same
++   * parent, seeded with the native agent's history, takes the message instead. The twin's id comes
++   * from the native thread's, so a second message finds it. The parent gets a completed app-owned
++   * task for it, which is what lets the follow-up bookkeeping treat it like any delegated child.
++   */
++  const promoteNativeSubagent = Effect.fn("orchestrationV2.dispatch.promoteNativeSubagent")(
++    function* (
++      command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
++      native: OrchestrationV2AppThread,
++      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
++    ) {
++      const parentThreadId = native.lineage.parentThreadId;
++      const nativeNodeId = native.forkedFrom?.type === "node" ? native.forkedFrom.nodeId : undefined;
++      if (parentThreadId === null) {
++        return yield* new OrchestratorSubagentThreadReadOnlyError({
++          commandId: command.commandId,
++          threadId: command.threadId,
++        });
++      }
++      const promotedId = promotedSubagentThreadId(native.id);
++      if ((yield* findThread(promotedId)) !== null) {
++        return { threadId: promotedId, text: command.text, created: false as const };
++      }
++      const parent = yield* projectionStore
++        .getThreadRecords(parentThreadId, ["runs", "subagents", "providerTurns", "attempts"])
++        .pipe(mapDispatchError(command));
++      const nativeTask = parent.subagents.find(
++        (task) =>
++          task.origin === "provider_native" &&
++          (task.id === nativeNodeId || task.childThreadId === native.id),
++      );
++      const run =
++        parent.runs.find((candidate) => candidate.id === nativeTask?.runId) ??
++        parent.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
++      if (run === undefined || run.rootNodeId === null) {
++        return yield* new OrchestratorDispatchError({
++          commandId: command.commandId,
++          commandType: command.type,
++          cause: `Subagent ${native.id} has no parent run to continue under.`,
++        });
++      }
++      const history = yield* projectionStore
++        .getThreadRecords(native.id, ["turnItems"])
++        .pipe(mapDispatchError(command));
++      const adapter = yield* providerAdapters.get(native.providerInstanceId).pipe(
++        Effect.mapError(
++          (cause) =>
++            new OrchestratorProviderAdapterError({
++              commandId: command.commandId,
++              providerInstanceId: native.providerInstanceId,
++              cause,
++            }),
++        ),
++      );
++      const now = yield* DateTime.now;
++      const title = promotedSubagentTitle(native.title);
++      const taskId = idAllocator.derive.delegatedTaskNode({
++        commandId: CommandId.make(`promote:${native.id}`),
++      });
++      const task: OrchestrationV2Subagent = {
++        id: taskId,
++        threadId: parentThreadId,
++        runId: run.id,
++        parentNodeId: nativeTask?.parentNodeId ?? run.rootNodeId,
++        origin: "app_owned",
++        createdBy: "user",
++        driver: adapter.driver,
++        providerInstanceId: native.providerInstanceId,
++        providerThreadId: null,
++        childThreadId: promotedId,
++        nativeTaskRef: null,
++        prompt: nativeTask?.prompt ?? "",
++        title,
++        model: native.modelSelection.model,
++        modelSelection: native.modelSelection,
++        // The twin's first run is this task's run; its result and status sync back when it ends.
++        status: "running",
++        result: null,
++        startedAt: now,
++        completedAt: null,
++        updatedAt: now,
++      };
++      const node: OrchestrationV2ExecutionNode = {
++        id: taskId,
++        threadId: parentThreadId,
++        runId: run.id,
++        parentNodeId: task.parentNodeId,
++        rootNodeId: run.rootNodeId,
++        kind: "subagent",
++        status: "running",
++        countsForRun: false,
++        providerThreadId: null,
++        providerTurnId: null,
++        nativeItemRef: null,
++        runtimeRequestId: null,
++        checkpointScopeId: null,
++        startedAt: now,
++        completedAt: null,
++      };
++      const turnItem: OrchestrationV2TurnItem = {
++        id: idAllocator.derive.delegatedTaskTurnItem({
++          commandId: CommandId.make(`promote:${native.id}`),
++        }),
++        threadId: parentThreadId,
++        runId: run.id,
++        nodeId: taskId,
++        providerThreadId: run.providerThreadId,
++        providerTurnId: providerTurnForRun(parent, run)?.id ?? null,
++        nativeItemRef: null,
++        parentItemId: null,
++        ordinal: yield* nextTurnItemOrdinal(parent),
++        status: "running",
++        title,
++        startedAt: now,
++        completedAt: null,
++        updatedAt: now,
++        type: "subagent",
++        subagentId: taskId,
++        origin: "app_owned",
++        driver: adapter.driver,
++        providerInstanceId: native.providerInstanceId,
++        childThreadId: promotedId,
++        prompt: task.prompt,
++        result: null,
++      };
++      const child: OrchestrationV2AppThread = {
++        ...makeSubagentChildThread({
++          parentThread: parent.thread,
++          childThreadId: promotedId,
++          parentNodeId: taskId,
++          activeProviderThreadId: null,
++          providerInstanceId: native.providerInstanceId,
++          modelSelection: native.modelSelection,
++          title,
++          now,
++          createdBy: "user",
++          creationSource: command.creationSource,
++        }),
++        projectId: native.projectId,
++        branch: native.branch,
++        worktreePath: native.worktreePath,
++        runtimeMode: native.runtimeMode,
++        interactionMode: native.interactionMode,
++      };
++      const emitEvent = emit(events, command);
++      yield* emitEvent({
++        type: "thread.created",
++        threadId: promotedId,
++        driver: adapter.driver,
++        providerInstanceId: native.providerInstanceId,
++        occurredAt: now,
++        payload: child,
++      });
++      yield* emitEvent({
++        type: "node.updated",
++        threadId: parentThreadId,
++        runId: run.id,
++        nodeId: taskId,
++        occurredAt: now,
++        payload: node,
++      });
++      yield* emitEvent({
++        type: "subagent.updated",
++        threadId: parentThreadId,
++        runId: run.id,
++        nodeId: taskId,
++        occurredAt: now,
++        payload: task,
++      });
++      yield* emitEvent({
++        type: "turn-item.updated",
++        threadId: parentThreadId,
++        runId: run.id,
++        nodeId: taskId,
++        occurredAt: now,
++        payload: turnItem,
++      });
++      return {
++        threadId: promotedId,
++        created: true as const,
++        text: withPromotionContext(
++          buildSubagentPromotionContext({
++            title,
++            task: task.prompt,
++            result: nativeTask?.result ?? null,
++            items: history.turnItems,
++          }),
++          command.text,
++        ),
++      };
++    },
++  );
++
+   /**
+    * Records a task that runs in a linked environment on its parent: the
+    * task, its node and its turn item, as a local delegation does, but no child
+@@ -13735,17 +13935,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+               (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+             ),
+           );
+-        if (isProviderNativeSubagentThread(thread)) {
+-          return yield* new OrchestratorSubagentThreadReadOnlyError({
+-            commandId: command.commandId,
+-            threadId: command.threadId,
+-          });
+-        }
++        // The message goes to the promoted app-owned twin instead of the native thread.
++        const promotion = isProviderNativeSubagentThread(thread)
++          ? yield* promoteNativeSubagent(command, thread, events)
++          : undefined;
+         const guestSend =
+           command.guestMessageId === undefined
+             ? undefined
+             : yield* emitGuestMessageSent(command, command.guestMessageId, thread, events);
+-        const dispatched =
++        const guestHandled =
+           guestSend === undefined
+             ? withoutGuestAttribution(command)
+             : {
+@@ -13753,8 +13951,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+                 text: guestSend.text,
+                 context: { version: 1 as const, records: [], guest: guestSend.guest },
+               };
++        const dispatched =
++          promotion === undefined
++            ? guestHandled
++            : { ...guestHandled, threadId: promotion.threadId, text: promotion.text };
+         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
+-        yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
++        // A fresh twin's first run is its task's own run, so there is no follow-up to record.
++        if (promotion?.created !== true) {
++          yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
++        }
+         break;
+       }
+       case "notification.delivery.accept":
+diff --git a/apps/server/src/orchestration-v2/SubagentPromotion.test.ts b/apps/server/src/orchestration-v2/SubagentPromotion.test.ts
+new file mode 100644
+index 0000000..ab60be1
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/SubagentPromotion.test.ts
+@@ -0,0 +1,110 @@
++import { describe, expect, test } from "bun:test";
++import {
++  PROMOTED_SUBAGENT_CONTEXT_TAG,
++  promotedSubagentThreadId,
++  type OrchestrationV2TurnItem,
++  type ThreadId,
++} from "@t3tools/contracts";
++import {
++  buildSubagentPromotionContext,
++  promotedSubagentTitle,
++  withPromotionContext,
++} from "./SubagentPromotion.ts";
++
++const base = {
++  threadId: "t",
++  runId: null,
++  nodeId: null,
++  providerThreadId: null,
++  providerTurnId: null,
++  nativeItemRef: null,
++  parentItemId: null,
++  status: "completed",
++  title: null,
++  startedAt: null,
++  completedAt: null,
++  updatedAt: "2026-12-02T00:00:00.000Z",
++};
++const item = (fields: Record<string, unknown>) =>
++  ({ ...base, id: `item-${fields.ordinal}`, ...fields }) as unknown as OrchestrationV2TurnItem;
++
++describe("promoted subagent thread id", () => {
++  const native = "thread:provider:codex:native-thread:abc" as ThreadId;
++
++  test("is derived from the native thread's id, so promoting twice finds the same twin", () => {
++    expect(promotedSubagentThreadId(native)).toBe(promotedSubagentThreadId(native));
++    expect(promotedSubagentThreadId(native)).not.toBe(native);
++    expect(promotedSubagentThreadId(native)).toContain(native);
++  });
++
++  test("differs per native thread", () => {
++    expect(promotedSubagentThreadId(native)).not.toBe(
++      promotedSubagentThreadId("thread:provider:codex:native-thread:other" as ThreadId),
++    );
++  });
++});
++
++describe("promoted subagent title", () => {
++  test("turns a Codex agent path into a name", () => {
++    expect(promotedSubagentTitle("/root/surat_weather")).toBe("Surat weather");
++    expect(promotedSubagentTitle("/root/vadodara-rajkot")).toBe("Vadodara rajkot");
++  });
++
++  test("keeps a real title and falls back when empty", () => {
++    expect(promotedSubagentTitle("Fix the build")).toBe("Fix the build");
++    expect(promotedSubagentTitle("  ")).toBe("Subagent");
++  });
++});
++
++describe("promotion context", () => {
++  const items = [
++    item({ ordinal: 2, type: "assistant_message", text: "Surat is 31C.", streaming: false }),
++    item({ ordinal: 1, type: "command_execution", input: "curl wttr.in/Surat", output: "SECRET" }),
++    item({ ordinal: 0, type: "file_change", fileName: "notes.md" }),
++  ];
++
++  test("carries the task, the steps in order and the result", () => {
++    const text = buildSubagentPromotionContext({
++      title: "Surat weather",
++      task: "Check Surat weather",
++      result: "Final: sunny and 31C",
++      items,
++    });
++    expect(text.startsWith(`<${PROMOTED_SUBAGENT_CONTEXT_TAG}>`)).toBe(true);
++    expect(text.endsWith(`</${PROMOTED_SUBAGENT_CONTEXT_TAG}>`)).toBe(true);
++    expect(text).toContain("Surat weather");
++    expect(text).toContain("Task:\nCheck Surat weather");
++    expect(text.indexOf("edited notes.md")).toBeLessThan(text.indexOf("ran `curl wttr.in/Surat`"));
++    expect(text.indexOf("ran `curl")).toBeLessThan(text.indexOf("Agent: Surat is 31C."));
++    expect(text).toContain("Final result:\nFinal: sunny and 31C");
++    // Tool output is never copied in.
++    expect(text).not.toContain("SECRET");
++  });
++
++  test("does not repeat a result that equals the last agent message", () => {
++    const text = buildSubagentPromotionContext({
++      title: "A",
++      task: "",
++      result: "Surat is 31C.",
++      items,
++    });
++    expect(text).not.toContain("Final result:");
++    expect(text).not.toContain("Task:");
++  });
++
++  test("says so when nothing was recorded, and bounds a huge history", () => {
++    expect(
++      buildSubagentPromotionContext({ title: "A", task: "", result: null, items: [] }),
++    ).toContain("No history was recorded");
++    const huge = Array.from({ length: 200 }, (_, index) =>
++      item({ ordinal: index, type: "assistant_message", text: "x".repeat(3_000), streaming: false }),
++    );
++    const bounded = buildSubagentPromotionContext({ title: "A", task: "", result: null, items: huge });
++    expect(bounded.length).toBeLessThan(26_000);
++  });
++
++  test("the user's message follows the block", () => {
++    const text = withPromotionContext("<subagent_context>\nx\n</subagent_context>", "and Rajkot?");
++    expect(text.endsWith("\n\nand Rajkot?")).toBe(true);
++  });
++});
+diff --git a/apps/server/src/orchestration-v2/SubagentPromotion.ts b/apps/server/src/orchestration-v2/SubagentPromotion.ts
+new file mode 100644
+index 0000000..2152215
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/SubagentPromotion.ts
+@@ -0,0 +1,113 @@
++import {
++  PROMOTED_SUBAGENT_CONTEXT_TAG,
++  type OrchestrationV2TurnItem,
++} from "@t3tools/contracts";
++
++const MAX_ENTRY_CHARS = 4_000;
++const MAX_CONTEXT_CHARS = 24_000;
++const MAX_TOOL_LINE_CHARS = 200;
++
++const clip = (text: string, max: number): string => {
++  const trimmed = text.trim();
++  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}...`;
++};
++
++const firstLine = (text: string): string =>
++  text
++    .split(/\r?\n/)
++    .map((line) => line.trim())
++    .find((line) => line.length > 0) ?? "";
++
++/** `/root/surat_weather` becomes "Surat weather"; a real title is kept as it is. */
++export function promotedSubagentTitle(nativeTitle: string): string {
++  const line = firstLine(nativeTitle);
++  if (!line.startsWith("/") || line.includes(" ")) return line.length > 0 ? line : "Subagent";
++  const last = line.split("/").filter(Boolean).at(-1) ?? "";
++  const spaced = last.replace(/[_-]+/g, " ").trim();
++  if (spaced.length === 0) return "Subagent";
++  return `${spaced.charAt(0).toUpperCase()}${spaced.slice(1)}`;
++}
++
++/** One line for a tool step: what ran, never its output. */
++function toolLine(item: OrchestrationV2TurnItem): string | null {
++  switch (item.type) {
++    case "command_execution":
++      return `ran \`${clip(item.input, MAX_TOOL_LINE_CHARS)}\``;
++    case "file_change":
++      return `edited ${item.fileName}`;
++    case "web_search":
++    case "file_search": {
++      const searched = item.type === "web_search" ? item.patterns : item.pattern ? [item.pattern] : [];
++      if (searched !== undefined && searched.length > 0)
++        return `searched ${clip(searched.join(", "), MAX_TOOL_LINE_CHARS)}`;
++      return item.title === null || item.title.trim().length === 0
++        ? item.type.replace("_", " ")
++        : clip(item.title, MAX_TOOL_LINE_CHARS);
++    }
++    case "dynamic_tool":
++      return item.title === null || item.title.trim().length === 0
++        ? item.type.replace("_", " ")
++        : clip(item.title, MAX_TOOL_LINE_CHARS);
++    default:
++      return null;
++  }
++}
++
++export interface PromotionContextInput {
++  readonly title: string;
++  /** The task the parent gave the native agent. Codex leaves it empty. */
++  readonly task: string;
++  /** The native agent's final answer, when it finished. */
++  readonly result: string | null;
++  readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
++}
++
++/** The native agent's history as plain text: its task, what it said and did, and its result. */
++export function buildSubagentPromotionContext(input: PromotionContextInput): string {
++  const lines: string[] = [];
++  if (input.task.trim().length > 0) lines.push("Task:", clip(input.task, MAX_ENTRY_CHARS), "");
++  const ordered = input.items.toSorted((left, right) => left.ordinal - right.ordinal);
++  const steps: string[] = [];
++  for (const item of ordered) {
++    if (item.type === "user_message") {
++      steps.push(`User: ${clip(item.text, MAX_ENTRY_CHARS)}`);
++    } else if (item.type === "assistant_message") {
++      if (item.text.trim().length > 0) steps.push(`Agent: ${clip(item.text, MAX_ENTRY_CHARS)}`);
++    } else {
++      const tool = toolLine(item);
++      if (tool !== null) steps.push(`- ${tool}`);
++    }
++  }
++  if (steps.length > 0) lines.push("Conversation so far:", ...steps, "");
++  const lastAgentText = [...ordered]
++    .reverse()
++    .find((item) => item.type === "assistant_message" && item.text.trim().length > 0);
++  const result = input.result?.trim() ?? "";
++  // The result usually repeats the last agent message; keep it only when it adds something.
++  if (
++    result.length > 0 &&
++    !(lastAgentText?.type === "assistant_message" && lastAgentText.text.trim() === result)
++  ) {
++    lines.push("Final result:", clip(result, MAX_ENTRY_CHARS), "");
++  }
++  const body = lines.join("\n").trim();
++  const bounded =
++    body.length <= MAX_CONTEXT_CHARS
++      ? body
++      : `${body.slice(0, MAX_CONTEXT_CHARS / 3)}\n...\n${body.slice(-((MAX_CONTEXT_CHARS * 2) / 3))}`;
++  const tag = PROMOTED_SUBAGENT_CONTEXT_TAG;
++  return [
++    `<${tag}>`,
++    `You are "${input.title}", a subagent the user is now talking to directly. You started as a`,
++    "subagent of another session and worked on the task below. Continue from this history. The",
++    "user's message follows this block.",
++    "",
++    bounded.length > 0 ? bounded : "(No history was recorded for this agent.)",
++    `</${tag}>`,
++  ].join("\n");
++}
++
++/** The first message of a promoted session: the history block, then what the user typed. */
++export function withPromotionContext(context: string, userText: string): string {
++  return `${context}\n\n${userText}`;
++}
+diff --git a/apps/server/src/subagents/subagentSteering.test.ts b/apps/server/src/subagents/subagentSteering.test.ts
+index a1b6a12..5310026 100644
+--- a/apps/server/src/subagents/subagentSteering.test.ts
++++ b/apps/server/src/subagents/subagentSteering.test.ts
+@@ -19,7 +19,7 @@ setEngineNativeDirectory(fileURLToPath(new URL("../..", import.meta.url)));
+ const { makeClaudeQueryOptions } = await import(
+   "../orchestration-v2/Adapters/ClaudeAdapterV2.ts"
+ );
+-const { codexSubagentConfig } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
++const { codexSubagentConfig, setCodexAppServerVersion } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
+ const { buildCodexAdditionalContext } = await import("../provider/CodexDeveloperInstructions.ts");
+ 
+ afterEach(() => setCurrentSubagentMode("sessions"));
+@@ -155,11 +155,35 @@ describe("Claude", () => {
+ });
+ 
+ describe("Codex", () => {
+-  test("sessions mode switches off native multi-agent for the thread", () => {
+-    expect(codexSubagentConfig("sessions")).toEqual({
+-      "features.multi_agent": false,
+-      "features.multi_agent_v2": false,
+-    });
+-    expect(codexSubagentConfig("provider")).toEqual({});
++  test("an older Codex gets the boolean flags", () => {
++    for (const version of [undefined, null, "0.156.1", "0.168.9", "garbage"]) {
++      expect(codexSubagentConfig("sessions", version)).toEqual({
++        "features.multi_agent": false,
++        "features.multi_agent_v2": false,
++      });
++    }
++    expect(codexSubagentConfig("provider", "0.169.0")).toEqual({});
++  });
++
++  test("0.169 and later get the v2 table, the only switch that removes spawn_agent there", () => {
++    for (const version of ["0.169.0", "0.169.4", "0.170.0", "1.0.0"]) {
++      const config = codexSubagentConfig("sessions", version);
++      expect(config).toEqual({
++        "features.multi_agent": false,
++        "features.multi_agent_v2.disable_native_tools": true,
++      });
++      // A boolean and a table cannot both set the same feature.
++      expect("features.multi_agent_v2" in config).toBe(false);
++    }
++  });
++
++  test("the thread config follows the app-server version", () => {
++    setCodexAppServerVersion("0.169.0");
++    expect(codexSubagentConfig("sessions")).toHaveProperty(
++      ["features.multi_agent_v2.disable_native_tools"],
++      true,
++    );
++    setCodexAppServerVersion(null);
++    expect(codexSubagentConfig("sessions")).toHaveProperty(["features.multi_agent_v2"], false);
+   });
+ });
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index b1fd02b..f35b450 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -532,6 +532,17 @@ export function isProviderNativeSubagentThread(
+   return thread.lineage.relationshipToParent === "subagent" && thread.creationSource === "provider";
+ }
+ 
++/**
++ * A provider-native subagent cannot take messages, so a message to one promotes it: the engine
++ * creates this app-owned sub-session under the same parent and sends the message there. The id is
++ * derived from the native thread's, so promotion is idempotent and clients can find the twin.
++ */
++export const promotedSubagentThreadId = (nativeThreadId: ThreadId): ThreadId =>
++  ThreadId.make(`promoted:${nativeThreadId}`);
++
++/** The first message of a promoted session opens with this block: the native agent's history. */
++export const PROMOTED_SUBAGENT_CONTEXT_TAG = "subagent_context";
++
+ export const IDLE_COMPACTION_TEXT = "/compact";
+ 
+ interface CompactionMessageFields {

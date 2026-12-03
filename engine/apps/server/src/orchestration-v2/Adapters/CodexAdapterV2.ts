@@ -78,8 +78,11 @@ import type {
   ProviderTurnId,
   ProviderInstanceId,
   RuntimeMode,
+  SubagentMode,
   ThreadId,
 } from "@t3tools/contracts";
+import { MAC_ACTION_TOOL_NAMES } from "../../macActions/MacActions.ts";
+import { getCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
@@ -1392,6 +1395,47 @@ export const CODEX_THREAD_CONFIG = {
   "features.concurrent_reasoning_summaries": true,
 } as const;
 
+/**
+ * The first Codex release `features.multi_agent_v2.disable_native_tools` is known to remove the
+ * spawn tools on. From 0.169 a model's catalog entry can pin multi-agent v2 on, and then neither
+ * `features.multi_agent` nor a boolean `features.multi_agent_v2` has any effect: the agent still
+ * has `spawn_agent`. Older releases only know the boolean, and reject a table in its place.
+ */
+const CODEX_MULTI_AGENT_V2_TABLE_SINCE = [0, 169, 0] as const;
+
+/**
+ * Codex 0.169 reads `approval_mode` per MCP tool (`mcp_servers.<id>.tools.<tool>`). Earlier
+ * releases are not known to, so the key is only sent from there.
+ */
+export const codexSupportsMcpToolApprovalMode = (version: string | null | undefined): boolean =>
+  codexSupportsMultiAgentV2Table(version);
+
+export function codexSupportsMultiAgentV2Table(version: string | null | undefined): boolean {
+  const parts = /^(\d+)\.(\d+)\.(\d+)/u.exec(version ?? "")?.slice(1).map(Number);
+  if (parts === undefined || parts.length !== 3) return false;
+  for (const [index, since] of CODEX_MULTI_AGENT_V2_TABLE_SINCE.entries()) {
+    const part = parts[index] ?? 0;
+    if (part !== since) return part > since;
+  }
+  return true;
+}
+
+/**
+ * In `sessions` mode Codex's own subagent tools (`spawn_agent` and friends) are switched off for
+ * the thread, so parallel work goes through `delegate_task`. A Codex that does not know a key
+ * ignores it. With a version that supports it, the v2 table replaces the v2 boolean (the two
+ * cannot both be set), because only the table removes the tools there.
+ */
+export const codexSubagentConfig = (
+  mode: SubagentMode,
+  version: string | null | undefined,
+): Readonly<Record<string, boolean>> =>
+  mode !== "sessions"
+    ? {}
+    : codexSupportsMultiAgentV2Table(version)
+      ? { "features.multi_agent": false, "features.multi_agent_v2.disable_native_tools": true }
+      : { "features.multi_agent": false, "features.multi_agent_v2": false };
+
 // T3 waits can block for an hour; keep Codex's MCP timeout above that.
 const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
 // Holds T3 tools Codex must call directly, never from Code Mode. Calls arrive as
@@ -1399,9 +1443,11 @@ const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
 const CODEX_T3_DIRECT_MCP_SERVER = "t3-code-direct";
 const CODEX_DIRECT_ONLY_T3_TOOL = "t3_thread_wait";
 
-function codexThreadRuntimeParams(input: {
+export function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
+  /** Version of the app-server this thread runs on, for config that depends on it. */
+  readonly appServerVersion?: string | null;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
 }): {
@@ -1423,6 +1469,11 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      // The native spawn tools are only switched off when the engine's MCP session is attached,
+      // which is what carries `delegate_task` in their place. Without it the agent keeps them.
+      ...(mcpSession === undefined
+        ? {}
+        : codexSubagentConfig(getCurrentSubagentMode(), input.appServerVersion)),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
@@ -1431,7 +1482,19 @@ function codexThreadRuntimeParams(input: {
         ? {}
         : {
             // Override only T3's servers so launch-argument MCP servers survive.
-            "mcp_servers.t3-code": { ...t3Server, disabled_tools: [CODEX_DIRECT_ONLY_T3_TOOL] },
+            "mcp_servers.t3-code": {
+              ...t3Server,
+              disabled_tools: [CODEX_DIRECT_ONLY_T3_TOOL],
+              // Mac actions raise their own approval card on every call, so Codex's own MCP tool
+              // prompt would ask the user a second time.
+              ...(codexSupportsMcpToolApprovalMode(input.appServerVersion)
+                ? {
+                    tools: Object.fromEntries(
+                      MAC_ACTION_TOOL_NAMES.map((tool) => [tool, { approval_mode: "approve" }]),
+                    ),
+                  }
+                : {}),
+            },
             // Code Mode runs a blocking wait as a nested call, and the model keeps working
             // around it. A second, direct-only registration makes it a plain tool call.
             [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
@@ -1707,6 +1770,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }),
           ),
         );
+        // Per app-server process: each instance reports its own version.
+        let appServerVersion: string | null = null;
         const initialized = yield* Ref.make(false);
         // Codex rejects a second initialize on the shared app-server.
         const initializePermit = yield* Semaphore.make(1);
@@ -1733,6 +1798,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               );
             const version = userAgent && /\/(\S+)/u.exec(userAgent)?.[1];
+            if (version) appServerVersion = version;
             const advisory =
               version && adapterOptions.compatibility
                 ? yield* adapterOptions.compatibility(version)
@@ -7212,6 +7278,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 client.request(
                   "thread/start",
                   codexThreadRuntimeParams({
+                    appServerVersion,
                     threadId: threadInput.threadId,
                     mcpSession,
                     modelSelection: threadInput.modelSelection,
@@ -7245,6 +7312,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const resume = resumeNativeThread(nativeThreadId, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
+                  appServerVersion,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   ...(threadInput.modelSelection === undefined
@@ -7995,6 +8063,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 yield* resumeNativeThread(threadId, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
+                    appServerVersion,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     modelSelection: input.modelSelection,
@@ -8044,6 +8113,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 threadId,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
+                  appServerVersion,
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   ...(threadInput.modelSelection === undefined

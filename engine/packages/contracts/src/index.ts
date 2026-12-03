@@ -27,6 +27,8 @@ export * from "./checkpointDiff.ts";
 export * from "./model.ts";
 export * from "./keybindings.ts";
 export * from "./server.ts";
+export * from "./macActions.ts";
+export * from "./subagents.ts";
 export * from "./settings.ts";
 export * from "./managedPolicy.ts";
 export * from "./git.ts";

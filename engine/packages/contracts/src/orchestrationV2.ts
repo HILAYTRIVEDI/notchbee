@@ -78,6 +78,7 @@ import {
 } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
+import { MacActionApprovalCard } from "./macActions.ts";
 import {
   TurnTokenUsage,
   ToolActivitySurface,
@@ -531,6 +532,17 @@ export function isProviderNativeSubagentThread(
 ): boolean {
   return thread.lineage.relationshipToParent === "subagent" && thread.creationSource === "provider";
 }
+
+/**
+ * A provider-native subagent cannot take messages, so a message to one promotes it: the engine
+ * creates this app-owned sub-session under the same parent and sends the message there. The id is
+ * derived from the native thread's, so promotion is idempotent and clients can find the twin.
+ */
+export const promotedSubagentThreadId = (nativeThreadId: ThreadId): ThreadId =>
+  ThreadId.make(`promoted:${nativeThreadId}`);
+
+/** The first message of a promoted session opens with this block: the native agent's history. */
+export const PROMOTED_SUBAGENT_CONTEXT_TAG = "subagent_context";
 
 export const IDLE_COMPACTION_TEXT = "/compact";
 
@@ -1725,6 +1737,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     reason: Schema.optional(Schema.String),
     fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
     appName: Schema.optional(Schema.String),
+    /** Set on approvals for Mac actions (engine-owned `mac_*` tools); see `MacActionApprovalCard`. */
+    macAction: Schema.optional(MacActionApprovalCard),
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
   }),
   Schema.Struct({
@@ -2568,6 +2582,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     reason: Schema.optional(Schema.String),
     fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
     appName: Schema.optional(Schema.String),
+    /** Set on approvals for Mac actions (engine-owned `mac_*` tools); see `MacActionApprovalCard`. */
+    macAction: Schema.optional(MacActionApprovalCard),
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
   }),
   Schema.Struct({

@@ -14,6 +14,15 @@ final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { editor != nil || secureEditor != nil || selectingText }
     override var canBecomeMain: Bool { false }
 
+    /// Once the panel stops taking the mouse, nothing under it is hovered any more, so no clickable can keep
+    /// the pointing hand.
+    override var ignoresMouseEvents: Bool {
+        didSet {
+            guard ignoresMouseEvents, !oldValue else { return }
+            MainActor.assumeIsolated { ClickableRegistry.shared.reset() }
+        }
+    }
+
     /// The panel never activates the app, so the main menu's Edit items do not receive key equivalents.
     /// Route the standard editing shortcuts straight to the focused field.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -80,6 +89,27 @@ final class NotchPanel: NSPanel {
             makeKey()
         }
         super.sendEvent(event)
+        switch event.type {
+        case .mouseMoved, .cursorUpdate, .mouseEntered, .mouseExited, .leftMouseDown, .leftMouseUp: refreshCursor()
+        default: break
+        }
+    }
+
+    /// Sets the cursor for the view under the pointer. AppKit applies a text view's I-beam after the
+    /// event, so the answer is applied again on the next run-loop turn.
+    func refreshCursor() {
+        applyCursor()
+        DispatchQueue.main.async { [weak self] in self?.applyCursor() }
+    }
+
+    private func applyCursor() {
+        // Over the transparent part of the panel the pointer belongs to whatever is underneath.
+        guard isVisible, !ignoresMouseEvents, NSEvent.pressedMouseButtons == 0,
+              frame.contains(NSEvent.mouseLocation), let contentView else { return }
+        let point = mouseLocationOutsideOfEventStream
+        MainActor.assumeIsolated {
+            ClickableRegistry.shared.cursor(over: contentView.hitTest(point))?.set()
+        }
     }
 
     // The menu bar and camera housing are outside the ordinary visible frame.
@@ -126,6 +156,7 @@ final class NotchPanelController {
     private var localMouseMonitor: Any?
     private var localKeyMonitor: Any?
     private var globalMouseMonitor: Any?
+    private var outsidePress: OutsidePress?
     private var hostGeneration = 0
     private var visibilityRequested = false
     private var submitting: Set<String> = []
@@ -140,7 +171,7 @@ final class NotchPanelController {
         approve: { [weak self] in
             // Approve only the request that has been on screen long enough to read. If a different request
             // moved to the front just before the keypress, ignore the key rather than approve it unseen.
-            guard let self, let request = shortcutApproval, request.id == armedApproval?.id,
+            guard let self, let request = shortcutApproval, request.canApproveOutsideNotch, request.id == armedApproval?.id,
                   let since = armedApproval?.since, Date.now.timeIntervalSince(since) >= 0.6 else { return }
             respond(to: request, decision: .accepted)
         },
@@ -169,6 +200,7 @@ final class NotchPanelController {
         panel.ignoresMouseEvents = true
         panel.animationBehavior = .none
         panel.isReleasedWhenClosed = false
+        ClickableRegistry.shared.changed = { [weak panel] in panel?.refreshCursor() }
         panel.didBeginEditing = { [weak self] in
             guard let self else { return }
             if !appState.panelSnapshot.workspaceOpen {
@@ -199,13 +231,29 @@ final class NotchPanelController {
         #endif
         // A non-key or click-through window cannot reliably receive its own mouse-moved events.
         // The monitors track the pointer even while it crosses the transparent portion of the panel.
-        let motion: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseUp, .rightMouseUp]
+        let motion: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseUp, .rightMouseUp, .otherMouseUp]
         let outsidePress: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: motion.union(outsidePress)) { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if outsidePress.contains(NSEvent.EventTypeMask(rawValue: 1 << event.type.rawValue)) {
+                switch event.type {
+                case .leftMouseDown, .rightMouseDown, .otherMouseDown:
                     self.panel.endEditing()
+                    self.outsidePress = self.canCollapseOnOutsidePress
+                        ? OutsidePress(dragChangeCount: NSPasteboard(name: .drag).changeCount) : nil
+                case .leftMouseDragged:
+                    self.outsidePress?.dragged = true
+                case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+                    // Collapse on release, and only for a plain click: a press that turns into a drag (a file
+                    // from Finder headed for the composer) must leave the notch open.
+                    if let press = self.outsidePress {
+                        self.outsidePress = nil
+                        if !press.dragged, NSPasteboard(name: .drag).changeCount == press.dragChangeCount {
+                            self.collapseOnOutsidePress()
+                        }
+                    }
+                default:
+                    break
                 }
                 self.updatePointer()
             }
@@ -236,6 +284,16 @@ final class NotchPanelController {
         }
         let center = NotificationCenter.default
         menuObservers = [
+            // Notchbee's own other windows (Settings, the updater) taking focus count as clicking outside.
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+                nonisolated(unsafe) let object = note.object
+                MainActor.assumeIsolated {
+                    guard let self, let window = object as? NSWindow, window !== self.panel,
+                          !self.usagePopover.owns(window), !(window is NSPanel && window.level.rawValue >= NSWindow.Level.popUpMenu.rawValue)
+                    else { return }
+                    self.collapseForOwnWindow()
+                }
+            },
             center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.menuDidBeginTracking() }
             },
@@ -267,6 +325,7 @@ final class NotchPanelController {
 
     func hide() {
         visibilityRequested = false
+        ClickableRegistry.shared.reset()
         if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
         if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
         if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
@@ -335,6 +394,9 @@ final class NotchPanelController {
                     updateShortcuts()
                 },
                 respond: { [weak self] request, decision in _ = self?.respond(to: request, decision: decision) },
+                approveReviewed: { [weak self] request in
+                    _ = self?.respond(to: request, decision: .accepted, reviewedInCard: true)
+                },
                 answerInput: { [weak self] request, answers in self?.answer(request, answers: answers) },
                 dismissInput: { [weak self] request in self?.answer(request, answers: nil) },
                 backend: { [weak self] in self?.backend },
@@ -444,8 +506,10 @@ final class NotchPanelController {
 
     func respondToNotification(requestID: String, threadID: String, decision: ApprovalDecision) -> Bool {
         guard let request = appState.panelSnapshot.pendingApprovals.first(where: {
-            $0.id == requestID && $0.threadId == threadID
+            $0.id == requestID && $0.concerns(threadID)
         }) else { return false }
+        // A banner never approves a Mac action; the payload is only reviewable in the notch.
+        if decision == .accepted, !request.canApproveOutsideNotch { return false }
         return respond(to: request, decision: decision)
     }
 
@@ -467,7 +531,7 @@ final class NotchPanelController {
         guard pointerWasInside, !panel.isKeyWindow,
               !appState.panelSnapshot.hoverSuppressed || appState.panelSnapshot.workspaceOpen ||
                   presentation.notice != nil else { return .none }
-        return shortcutApproval?.canApprove == true ? .approval : .panel
+        return shortcutApproval?.canApproveOutsideNotch == true ? .approval : .panel
     }
 
     private func updatePointer() {
@@ -499,12 +563,13 @@ final class NotchPanelController {
             exitTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(delay))
                 guard let self, !Task.isCancelled, !pointerWasInside, !choosingFolder, !menuTracking else { return }
-                appState.apply(.hoverChanged(false))
-                let state = appState.panelSnapshot
-                if state.workspaceOpen, state.voiceCommand == nil, state.voiceMode == nil,
-                   !voice.dictation.isActive, !voice.anywhere.isShowing {
-                    collapse()
+                // An open workspace stays open when the pointer leaves. Only a click outside it,
+                // the collapse chevron or Esc closes it. A hover-opened sessions panel is pinned
+                // the same way; the small hover card still closes on hover-out.
+                if appState.panelSnapshot.showsSessions, !appState.panelSnapshot.workspaceOpen {
+                    appState.apply(.selectPanelTab(.sessions))
                 }
+                appState.apply(.hoverChanged(false))
                 exitTask = nil
             }
         }
@@ -527,11 +592,11 @@ final class NotchPanelController {
             if state.workspaceOpen { return state.pendingApprovals.first }
             if let notice = presentation.notice {
                 guard notice.kind == .approval else { return nil }
-                return state.pendingApprovals.first { $0.threadId == notice.sessionID }
+                return state.pendingApprovals.first { $0.concerns(notice.sessionID) }
             }
             let id = NotchPresentation.relevantSession(in: state)?.id
-            return state.pendingApprovals.first { $0.threadId == id }
-        case .thread: return state.pendingApprovals.first { $0.threadId == state.openThreadID }
+            return state.pendingApprovals.first { $0.concerns(id) }
+        case .thread: return state.pendingApprovals.first { $0.concerns(state.openThreadID) }
         case .new, .settings: return nil
         }
     }
@@ -598,7 +663,43 @@ final class NotchPanelController {
         return response == .OK ? picker.urls : []
     }
 
+    private struct OutsidePress {
+        let dragChangeCount: Int
+        var dragged = false
+    }
+
+    /// The guards every collapse by outside focus shares: a workspace is open and nothing modal (a picker, a menu,
+    /// voice) or the usage popover is in use.
+    private var canCollapseOnFocusLoss: Bool {
+        let state = appState.panelSnapshot
+        return state.workspaceOpen && !usagePopover.containsPointer
+            && !choosingFolder && !menuTracking
+            && state.voiceCommand == nil && state.voiceMode == nil
+            && !voice.dictation.isActive && !voice.anywhere.isShowing
+    }
+
+    private var canCollapseOnOutsidePress: Bool { canCollapseOnFocusLoss && !pointerIsInside }
+
+    /// Another Notchbee window (Settings, the updater) became key. Opening one from the gear happens with the
+    /// pointer still on the notch, so unlike a press elsewhere this collapses with the pointer inside.
+    private func collapseForOwnWindow() {
+        guard canCollapseOnFocusLoss else { return }
+        exitTask?.cancel()
+        exitTask = nil
+        collapse()
+    }
+
+    /// A press in another app or on the desktop closes the open workspace. Presses inside the notch
+    /// never reach the global monitor, and the usage popover is our own window.
+    private func collapseOnOutsidePress() {
+        guard canCollapseOnOutsidePress else { return }
+        exitTask?.cancel()
+        exitTask = nil
+        collapse()
+    }
+
     private func collapse() {
+        ClickableRegistry.shared.reset()
         usagePopover.close()
         panel.endEditing()
         voice.cancel()
@@ -632,10 +733,10 @@ final class NotchPanelController {
     }
 
     @discardableResult
-    private func respond(to request: ApprovalRequest, decision: ApprovalDecision) -> Bool {
+    private func respond(to request: ApprovalRequest, decision: ApprovalDecision, reviewedInCard: Bool = false) -> Bool {
         guard let backend, appState.panelSnapshot.connection == .connected,
               appState.panelSnapshot.pendingApprovals.contains(where: {
-                  $0 == request && (decision != .accepted || $0.canApprove)
+                  $0 == request && (decision != .accepted || $0.permitsApproval(reviewedInCard: reviewedInCard))
               }),
               submitting.insert(request.id).inserted else { return false }
         Task {
@@ -645,7 +746,7 @@ final class NotchPanelController {
             do {
                 switch decision {
                 case .accepted:
-                    try await backend.approve(requestId: request.id, threadId: request.threadId)
+                    try await backend.approve(requestId: request.id, threadId: request.threadId, reviewedInCard: reviewedInCard)
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 case .declined: try await backend.deny(requestId: request.id, threadId: request.threadId)
                 }

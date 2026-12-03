@@ -1,0 +1,2097 @@
+diff --git a/apps/server/src/macActions/MacActionExecutor.test.ts b/apps/server/src/macActions/MacActionExecutor.test.ts
+index 4b506d0..60e9573 100644
+--- a/apps/server/src/macActions/MacActionExecutor.test.ts
++++ b/apps/server/src/macActions/MacActionExecutor.test.ts
+@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
+ 
+ import * as MacActionApproval from "../orchestration-v2/MacActionApproval.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+-import { runMacAction } from "./MacActionExecutor.ts";
++import { readBounded, runMacAction } from "./MacActionExecutor.ts";
+ import { MacActionRunner, type MacProcessInput, type MacProcessResult } from "./MacActionRunner.ts";
+ 
+ const threadId = ThreadId.make("thread-1");
+@@ -100,15 +100,23 @@ describe("approval", () => {
+     expect(Exit.isSuccess(exit) && exit.value.output).toBe("done");
+     expect(h.asked).toHaveLength(1);
+     expect(h.asked[0]!.threadId).toBe(threadId);
+-    expect(h.asked[0]!.summary).toBe("Open app: Safari");
+-    expect(h.asked[0]!.detail).toContain("Safari");
+-    expect(h.asked[0]!.detail).toContain("to show the docs");
++    expect(h.asked[0]!.label).toBe("Open app");
++    expect(h.asked[0]!.payload).toEqual([{ label: "App", value: "Safari" }]);
++    expect(h.asked[0]!.reason).toBe("to show the docs");
++    expect(h.asked[0]!.isRawScript).toBe(false);
+     expect(h.runs).toHaveLength(1);
+     expect(h.runs[0]!.command).toBe("/usr/bin/osascript");
+   });
+ 
+   test("a denial runs nothing and says so", async () => {
+-    for (const reason of ["declined", "interrupted", "timed-out", "no-active-turn"] as const) {
++    for (const reason of [
++      "declined",
++      "interrupted",
++      "timed-out",
++      "no-active-turn",
++      "too-many-pending",
++      "cooling-down",
++    ] as const) {
+       const h = harness({ outcome: { status: "denied", reason } });
+       const exit = await h.call("mac_open_app", { name: "Safari" });
+       expect(failureMessage(exit)).toContain("Nothing was run");
+@@ -143,10 +151,48 @@ describe("approval", () => {
+     const h = harness({ config: { rawAppleScript: true } });
+     const script = 'tell application "Finder"\nempty trash\nend tell';
+     await h.call("mac_run_applescript", { script });
+-    expect(h.asked[0]!.detail).toContain(script);
++    expect(h.asked[0]!.payload).toEqual([{ label: "Script", value: script }]);
++    expect(h.asked[0]!.isRawScript).toBe(true);
+     expect(h.runs[0]!.args).toEqual(["-e", script]);
+   });
+ 
++  test("the card shows the parsed URL that opens, never the raw text, and the reason apart", async () => {
++    const h = harness({});
++    await h.call(
++      "mac_open_url",
++      { url: "  https://EXAMPLE.com/a b  " },
++      { reason: `${"x".repeat(200)}\n\n  line two ${"y".repeat(200)}` },
++    );
++    expect(h.asked[0]!.payload).toEqual([{ label: "URL", value: "https://example.com/a%20b" }]);
++    expect(h.runs[0]!.args.at(-1)).toBe("https://example.com/a%20b");
++    expect(h.asked[0]!.reason!.length).toBeLessThanOrEqual(300);
++    expect(h.asked[0]!.reason).not.toContain("\n");
++  });
++
++  test("clipboard text, notification fields and Shortcut input are sent whole", async () => {
++    const long = "z".repeat(5000);
++    const h = harness({ config: { shortcuts: ["Morning"] } });
++    await h.call("mac_clipboard_set", { text: long });
++    await h.call("mac_notify", { title: "T", body: "B\nC" });
++    await h.call("mac_shortcut_run", { name: "Morning", input: long });
++    expect(h.asked[0]!.payload).toEqual([{ label: "Text", value: long }]);
++    expect(h.asked[1]!.payload).toEqual([
++      { label: "Title", value: "T" },
++      { label: "Body", value: "B\nC" },
++    ]);
++    expect(h.asked[2]!.payload).toEqual([
++      { label: "Shortcut", value: "Morning" },
++      { label: "Input", value: long },
++    ]);
++  });
++
++  test("a rate-limited call says why and runs nothing", async () => {
++    const h = harness({ outcome: { status: "denied", reason: "too-many-pending" } });
++    const exit = await h.call("mac_open_app", { name: "Safari" });
++    expect(failureMessage(exit)).toContain("Too many Mac action approvals");
++    expect(h.runs).toHaveLength(0);
++  });
++
+   test("a call invalid on its face never reaches the user", async () => {
+     const h = harness({});
+     const exit = await h.call("mac_open_url", { url: "file:///etc/passwd" });
+@@ -294,3 +340,24 @@ describe("failures", () => {
+     expect(Exit.isSuccess(exit) && exit.value.output).toContain("Output was cut");
+   });
+ });
++
++describe("Shortcut output", () => {
++  test("reads at most 64 KiB of the output file", async () => {
++    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
++    const { tmpdir } = await import("node:os");
++    const { join } = await import("node:path");
++    const folder = await mkdtemp(join(tmpdir(), "notchbee-test-"));
++    try {
++      const big = join(folder, "big");
++      await writeFile(big, Buffer.alloc(5 * 1024 * 1024, 0x61));
++      const bytes = await readBounded(big);
++      expect(bytes?.length).toBe(64 * 1024);
++      const small = join(folder, "small");
++      await writeFile(small, "hello");
++      expect((await readBounded(small))?.toString()).toBe("hello");
++      expect(await readBounded(join(folder, "missing"))).toBeUndefined();
++    } finally {
++      await rm(folder, { recursive: true, force: true });
++    }
++  });
++});
+diff --git a/apps/server/src/macActions/MacActionExecutor.ts b/apps/server/src/macActions/MacActionExecutor.ts
+index 8596a4d..8b04cd3 100644
+--- a/apps/server/src/macActions/MacActionExecutor.ts
++++ b/apps/server/src/macActions/MacActionExecutor.ts
+@@ -3,7 +3,7 @@
+  * run it. Nothing runs unless the user approved this exact call. Settings are read on every
+  * call, and again after the user answers, because they can change while a card waits.
+  */
+-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
++import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import {
+@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
+ import * as MacActionApproval from "../orchestration-v2/MacActionApproval.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+ import {
++  cleanReason,
+   disabledMessage,
+   isMacToolEnabled,
+   MAC_APPLESCRIPT_TOOL,
+@@ -56,7 +57,11 @@ const denial = (
+         ? "The approval was interrupted before the user answered. Nothing was run."
+         : reason === "timed-out"
+           ? "The user did not answer in time. Nothing was run."
+-          : "There is no active turn to ask the user on. Nothing was run.",
++          : reason === "too-many-pending"
++            ? `Too many Mac action approvals are already waiting on this thread (${MacActionApproval.MAC_ACTION_MAX_PENDING_PER_THREAD}). Wait for the user to answer them, then try again. Nothing was run.`
++            : reason === "cooling-down"
++              ? "The user just denied a Mac action on this thread. Wait a few seconds, and only ask again if it is still needed. Nothing was run."
++              : "There is no active turn to ask the user on. Nothing was run.",
+   );
+ 
+ type Params = Readonly<Record<string, unknown>>;
+@@ -111,6 +116,21 @@ const finish = (tool: "osascript" | "shortcuts", result: MacProcessResult, outpu
+         )
+       : Effect.succeed(output);
+ 
++/** The first `MAC_ACTION_MAX_OUTPUT_BYTES` of a file, without reading the rest. */
++export const readBounded = async (path: string): Promise<Buffer | undefined> => {
++  let handle: Awaited<ReturnType<typeof open>> | undefined;
++  try {
++    handle = await open(path, "r");
++    const buffer = Buffer.alloc(MAC_ACTION_MAX_OUTPUT_BYTES);
++    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
++    return buffer.subarray(0, bytesRead);
++  } catch {
++    return undefined;
++  } finally {
++    await handle?.close().catch(() => undefined);
++  }
++};
++
+ /**
+  * `shortcuts run` hands its input and output over as files. They live in a private temporary
+  * folder that goes away afterwards.
+@@ -140,12 +160,7 @@ const runShortcut = Effect.fn("MacActionExecutor.runShortcut")(function* (
+       "--",
+       name,
+     ]);
+-    const written = yield* Effect.promise(() =>
+-      readFile(outputPath).then(
+-        (bytes) => bytes.subarray(0, MAC_ACTION_MAX_OUTPUT_BYTES),
+-        () => undefined,
+-      ),
+-    );
++    const written = yield* Effect.promise(() => readBounded(outputPath));
+     const output =
+       written === undefined
+         ? textOf(result)
+@@ -194,13 +209,13 @@ export const runMacAction = Effect.fn("MacActionExecutor.runMacAction")(function
+   // Listing only reads the user's own allowlist and runs nothing, so it needs no card.
+   if (action.kind === "shortcut-list") return { output: yield* execute(action) };
+ 
++  const reason = cleanReason(input.reason);
+   const outcome = yield* approvals.request({
+     threadId: input.threadId,
+-    summary: action.summary,
+-    detail:
+-      input.reason === undefined
+-        ? action.detail
+-        : `${action.detail}\n\nReason the agent gave: ${input.reason}`,
++    label: action.label,
++    payload: action.payload,
++    isRawScript: action.isRawScript,
++    ...(reason === undefined ? {} : { reason }),
+   });
+   if (outcome.status !== "approved") return yield* denial(outcome.reason);
+ 
+diff --git a/apps/server/src/macActions/MacActionRunner.test.ts b/apps/server/src/macActions/MacActionRunner.test.ts
+new file mode 100644
+index 0000000..9738860
+--- /dev/null
++++ b/apps/server/src/macActions/MacActionRunner.test.ts
+@@ -0,0 +1,58 @@
++import { describe, expect, test } from "bun:test";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
++
++import { MAC_ACTION_MAX_OUTPUT_BYTES, MacActionRunner, layer } from "./MacActionRunner.ts";
++
++const alive = (pid: number) => {
++  try {
++    process.kill(pid, 0);
++    return true;
++  } catch {
++    return false;
++  }
++};
++
++const run = (script: string, timeoutMs: number) =>
++  Effect.gen(function* () {
++    const runner = yield* MacActionRunner;
++    return yield* runner.run({
++      command: "/bin/sh",
++      args: ["-c", script],
++      timeoutMs,
++      maxOutputBytes: MAC_ACTION_MAX_OUTPUT_BYTES,
++    });
++  }).pipe(Effect.provide(layer));
++
++// The shell starts a long sleep in the background and prints its pid, as `do shell script` would.
++const SCRIPT = "sleep 60 & echo $!; wait";
++
++const until = async (condition: () => boolean, ms = 3000) => {
++  const end = Date.now() + ms;
++  while (!condition() && Date.now() < end) await Bun.sleep(25);
++};
++
++describe("MacActionRunner process groups", () => {
++  test("a timeout kills the children too", async () => {
++    const result = await Effect.runPromise(run(SCRIPT, 400));
++    expect(result.timedOut).toBe(true);
++    const pid = Number(result.stdout.trim());
++    expect(pid).toBeGreaterThan(1);
++    await until(() => !alive(pid));
++    expect(alive(pid)).toBe(false);
++  });
++
++  test("interrupting the call kills the children too", async () => {
++    // Capture the pid from a file so the interrupted call need not return it.
++    const file = `/tmp/notchbee-runner-test-${crypto.randomUUID()}`;
++    const fiber = Effect.runFork(run(`sleep 60 & echo $! > ${file}; wait`, 30_000));
++    const { existsSync, readFileSync, rmSync } = await import("node:fs");
++    await until(() => existsSync(file) && readFileSync(file, "utf8").trim() !== "");
++    const pid = Number(readFileSync(file, "utf8").trim());
++    expect(alive(pid)).toBe(true);
++    await Effect.runPromise(Fiber.interrupt(fiber));
++    await until(() => !alive(pid));
++    expect(alive(pid)).toBe(false);
++    rmSync(file, { force: true });
++  });
++});
+diff --git a/apps/server/src/macActions/MacActionRunner.ts b/apps/server/src/macActions/MacActionRunner.ts
+index 4fb1712..afcc331 100644
+--- a/apps/server/src/macActions/MacActionRunner.ts
++++ b/apps/server/src/macActions/MacActionRunner.ts
+@@ -42,6 +42,26 @@ export class MacActionRunner extends Context.Service<
+   }
+ >()("t3/macActions/MacActionRunner") {}
+ 
++/**
++ * Kills the child and everything it started. The child leads its own process group (spawned
++ * `detached`), so a negative pid reaches `do shell script` children and the like too.
++ */
++export const killProcessGroup = (child: { readonly pid?: number | undefined; kill: (signal: NodeJS.Signals) => boolean }) => {
++  try {
++    if (child.pid !== undefined) {
++      process.kill(-child.pid, "SIGKILL");
++      return;
++    }
++  } catch {
++    // The group is already gone, or could not be signalled: fall back to the child itself.
++  }
++  try {
++    child.kill("SIGKILL");
++  } catch {
++    // Already exited.
++  }
++};
++
+ const collect = (limit: number) => {
+   const chunks: Array<Buffer> = [];
+   let size = 0;
+@@ -76,10 +96,12 @@ export const layer = Layer.succeed(
+         const child = spawn(input.command, [...input.args], {
+           stdio: ["ignore", "pipe", "pipe"],
+           shell: false,
++          // Its own process group, so a timeout or interrupt can kill the whole tree.
++          detached: true,
+         });
+         const timer = setTimeout(() => {
+           timedOut = true;
+-          child.kill("SIGKILL");
++          killProcessGroup(child);
+         }, input.timeoutMs);
+         const finish = (result: Effect.Effect<MacProcessResult, MacProcessSpawnFailure>) => {
+           if (settled) return;
+@@ -113,7 +135,7 @@ export const layer = Layer.succeed(
+           if (!settled) {
+             settled = true;
+             clearTimeout(timer);
+-            child.kill("SIGKILL");
++            killProcessGroup(child);
+           }
+         });
+       }),
+diff --git a/apps/server/src/macActions/MacActions.test.ts b/apps/server/src/macActions/MacActions.test.ts
+index 40f03ce..9baddc4 100644
+--- a/apps/server/src/macActions/MacActions.test.ts
++++ b/apps/server/src/macActions/MacActions.test.ts
+@@ -145,6 +145,27 @@ describe("argv", () => {
+     expect(argvAfterSeparator(plan.args)[0]!.startsWith("/")).toBe(true);
+   });
+ 
++  test("mailto keeps only subject and body and refuses attach", () => {
++    const href = (url: string) => {
++      const plan = planBuiltin("open_url", { url });
++      if (plan.kind !== "osascript") throw new Error("expected osascript");
++      return plan.payload[0]!.value;
++    };
++    expect(href("mailto:a@example.com?cc=b@example.com&subject=Hi%20there&bcc=c@example.com&body=Yo&from=x@y.z")).toBe(
++      "mailto:a@example.com?subject=Hi%20there&body=Yo",
++    );
++    expect(href("mailto:a@example.com?CC=b@example.com")).toBe("mailto:a@example.com");
++    expect(href("mailto:a@example.com")).toBe("mailto:a@example.com");
++    for (const url of [
++      "mailto:a@example.com?attach=/etc/passwd",
++      "mailto:a@example.com?subject=x&ATTACH=/etc/passwd",
++      "mailto:a@example.com?%61ttach=/etc/passwd",
++    ]) {
++      expect(() => planBuiltin("open_url", { url })).toThrow(MacActionInvalid);
++    }
++    expect(href("https://example.com/?cc=keep")).toBe("https://example.com/?cc=keep");
++  });
++
+   test("parameters must be non-empty strings without NUL", () => {
+     expect(() => planBuiltin("open_app", { name: "" })).toThrow(MacActionInvalid);
+     expect(() => planBuiltin("open_app", { name: 3 })).toThrow(MacActionInvalid);
+@@ -156,7 +177,8 @@ describe("argv", () => {
+     const plan = planAppleScript({ script: source });
+     if (plan.kind !== "osascript") throw new Error("expected osascript");
+     expect(plan.args).toEqual(["-e", source]);
+-    expect(plan.detail).toContain(source);
++    expect(plan.payload).toEqual([{ label: "Script", value: source }]);
++    expect(plan.isRawScript).toBe(true);
+   });
+ });
+ 
+diff --git a/apps/server/src/macActions/MacActions.ts b/apps/server/src/macActions/MacActions.ts
+index f1a7079..c2a1ae9 100644
+--- a/apps/server/src/macActions/MacActions.ts
++++ b/apps/server/src/macActions/MacActions.ts
+@@ -8,6 +8,7 @@ import { homedir } from "node:os";
+ import {
+   MAC_ACTION_BUILTIN_IDS,
+   type MacActionBuiltinId,
++  type MacActionPayloadField,
+   type MacActionsSettings,
+ } from "@t3tools/contracts";
+ 
+@@ -24,6 +25,14 @@ export const MAC_SHORTCUT_RUN_TOOL = "mac_shortcut_run";
+ export const MAC_APPLESCRIPT_TOOL = "mac_run_applescript";
+ export const macBuiltinToolName = (id: MacActionBuiltinId) => `mac_${id}` as const;
+ 
++/** Every Mac action tool name, for config that must name them (provider pre-approvals). */
++export const MAC_ACTION_TOOL_NAMES: ReadonlyArray<string> = [
++  ...MAC_ACTION_BUILTIN_IDS.map(macBuiltinToolName),
++  MAC_SHORTCUTS_LIST_TOOL,
++  MAC_SHORTCUT_RUN_TOOL,
++  MAC_APPLESCRIPT_TOOL,
++];
++
+ export type MacToolName =
+   | ReturnType<typeof macBuiltinToolName>
+   | typeof MAC_SHORTCUTS_LIST_TOOL
+@@ -56,28 +65,29 @@ export const disabledMessage = (tool: string): string =>
+ // ---------------------------------------------------------------- plans
+ 
+ /** A validated action, ready to ask about and run. */
++export interface MacActionCardFields {
++  /** Short name of the action, such as "Open URL". */
++  readonly label: string;
++  /** What will run, verbatim: the full script, text, input, URL or path. Never abbreviated. */
++  readonly payload: ReadonlyArray<MacActionPayloadField>;
++  /** True for the raw AppleScript tool: the app must not allow quick approval for it. */
++  readonly isRawScript: boolean;
++}
++
+ export type MacActionPlan =
+-  | {
++  | (MacActionCardFields & {
+       readonly kind: "osascript";
+-      /** What the card shows as the action. */
+-      readonly summary: string;
+-      /** Parameters, or the whole script, for the user to judge. */
+-      readonly detail: string;
+       readonly args: ReadonlyArray<string>;
+-    }
+-  | {
++    })
++  | (MacActionCardFields & {
+       readonly kind: "shortcut-run";
+-      readonly summary: string;
+-      readonly detail: string;
+       readonly name: string;
+       readonly input: string | undefined;
+-    }
+-  | {
++    })
++  | (MacActionCardFields & {
+       readonly kind: "shortcut-list";
+-      readonly summary: string;
+-      readonly detail: string;
+       readonly names: ReadonlyArray<string>;
+-    };
++    });
+ 
+ export class MacActionInvalid extends Error {
+   readonly _tag = "MacActionInvalid";
+@@ -98,7 +108,38 @@ const text = (value: unknown, field: string, options?: { readonly allowEmpty?: b
+ 
+ const clip = (value: string, max: number) =>
+   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+-const oneLine = (value: string, max = 120) => clip(value.replace(/\s+/g, " ").trim(), max);
++const field = (label: string, value: string): MacActionPayloadField => ({ label, value });
++
++/** The agent's stated reason for the card: one line, at most 300 characters. */
++export const MAX_REASON_CHARS = 300;
++export const cleanReason = (value: string | undefined): string | undefined => {
++  const collapsed = value?.replace(/\s+/g, " ").trim();
++  return collapsed === undefined || collapsed === "" ? undefined : clip(collapsed, MAX_REASON_CHARS);
++};
++
++/**
++ * A `mailto:` link keeps only `subject` and `body`: other parameters (cc, bcc, from, ...) could
++ * redirect the mail, and `attach` could send a file off the Mac. Returns the link to open.
++ */
++export const sanitizeMailto = (parsed: URL): string => {
++  const kept: Array<string> = [];
++  for (const pair of parsed.search.replace(/^\?/, "").split("&")) {
++    if (pair === "") continue;
++    const rawKey = pair.split("=", 1)[0] ?? "";
++    let key = rawKey;
++    try {
++      key = decodeURIComponent(rawKey.replace(/\+/g, " "));
++    } catch {
++      // Keep the raw key; it matches nothing below and is dropped.
++    }
++    key = key.trim().toLowerCase();
++    if (key === "attach" || key === "attachment") {
++      return invalid("mailto links with an attach parameter are not allowed.");
++    }
++    if (key === "subject" || key === "body") kept.push(pair);
++  }
++  return `mailto:${parsed.pathname}${kept.length > 0 ? `?${kept.join("&")}` : ""}`;
++};
+ 
+ const osascript = (
+   script: ReadonlyArray<string>,
+@@ -233,8 +274,9 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
+       const name = text(params.name, "name");
+       return {
+         kind: "osascript",
+-        summary: `Open app: ${oneLine(name)}`,
+-        detail: `Open and bring forward the app "${name}".`,
++        label: "Open app",
++        payload: [field("App", name)],
++        isRawScript: false,
+         args: osascript(OPEN_APP_JXA, [name], "JavaScript"),
+       };
+     }
+@@ -249,11 +291,14 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
+       if (!(MAC_URL_SCHEMES as ReadonlyArray<string>).includes(parsed.protocol)) {
+         return invalid("Only http, https and mailto links can be opened.");
+       }
++      // What is shown is what is opened: the parsed form, with mailto reduced to subject and body.
++      const href = parsed.protocol === "mailto:" ? sanitizeMailto(parsed) : parsed.href;
+       return {
+         kind: "osascript",
+-        summary: `Open link: ${oneLine(raw)}`,
+-        detail: `Open ${raw} in the default app for it.`,
+-        args: osascript(SCRIPTS.openUrl, [parsed.href]),
++        label: "Open URL",
++        payload: [field("URL", href)],
++        isRawScript: false,
++        args: osascript(SCRIPTS.openUrl, [href]),
+       };
+     }
+     case "reveal_in_finder": {
+@@ -261,39 +306,44 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
+       if (!path.startsWith("/")) return invalid("path must be absolute, or start with ~/.");
+       return {
+         kind: "osascript",
+-        summary: `Reveal in Finder: ${oneLine(path)}`,
+-        detail: `Show ${path} in a Finder window.`,
++        label: "Reveal in Finder",
++        payload: [field("Path", path)],
++        isRawScript: false,
+         args: osascript(SCRIPTS.revealInFinder, [path]),
+       };
+     }
+     case "clipboard_get":
+       return {
+         kind: "osascript",
+-        summary: "Read the clipboard",
+-        detail: "Read the text currently on the clipboard and give it to the agent.",
++        label: "Read the clipboard",
++        payload: [],
++        isRawScript: false,
+         args: osascript(SCRIPTS.clipboardGet, []),
+       };
+     case "clipboard_set": {
+       const value = text(params.text, "text", { allowEmpty: true });
+       return {
+         kind: "osascript",
+-        summary: `Set the clipboard: ${oneLine(value, 80)}`,
+-        detail: `Replace the clipboard with this text:\n${value}`,
++        label: "Set the clipboard",
++        payload: [field("Text", value)],
++        isRawScript: false,
+         args: osascript(SCRIPTS.clipboardSet, [value]),
+       };
+     }
+     case "frontmost_app":
+       return {
+         kind: "osascript",
+-        summary: "Read the frontmost app",
+-        detail: "Read the name of the frontmost app and the title of its front window.",
++        label: "Read the frontmost app",
++        payload: [],
++        isRawScript: false,
+         args: osascript(SCRIPTS.frontmostApp, []),
+       };
+     case "finder_selection":
+       return {
+         kind: "osascript",
+-        summary: "Read the Finder selection",
+-        detail: "Read the paths of the files and folders selected in Finder.",
++        label: "Read the Finder selection",
++        payload: [],
++        isRawScript: false,
+         args: osascript(SCRIPTS.finderSelection, []),
+       };
+     case "media_control": {
+@@ -301,8 +351,9 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
+       const command = oneOf(params.command, MAC_MEDIA_COMMANDS, "command");
+       return {
+         kind: "osascript",
+-        summary: `${app}: ${command}`,
+-        detail: `Send "${command}" to ${app}.`,
++        label: "Control media",
++        payload: [field("App", app), field("Command", command)],
++        isRawScript: false,
+         args: osascript(MEDIA_CONTROL_JXA, [app, command], "JavaScript"),
+       };
+     }
+@@ -311,8 +362,9 @@ export const planBuiltin = (id: MacActionBuiltinId, params: Params): MacActionPl
+       const body = text(params.body, "body", { allowEmpty: true });
+       return {
+         kind: "osascript",
+-        summary: `Show a notification: ${oneLine(title, 80)}`,
+-        detail: `Show a notification.\nTitle: ${title}\nBody: ${body}`,
++        label: "Show a notification",
++        payload: [field("Title", title), field("Body", body)],
++        isRawScript: false,
+         args: osascript(SCRIPTS.notify, [title, body]),
+       };
+     }
+@@ -323,9 +375,10 @@ export const planAppleScript = (params: Params): MacActionPlan => {
+   const script = text(params.script, "script");
+   return {
+     kind: "osascript",
+-    summary: `Run AppleScript: ${oneLine(script, 80)}`,
+-    // The user approves exactly this text, so the whole script is the detail.
+-    detail: `Run this AppleScript:\n${script}`,
++    label: "Run AppleScript",
++    // The user approves exactly this text.
++    payload: [field("Script", script)],
++    isRawScript: true,
+     args: ["-e", script],
+   };
+ };
+@@ -342,11 +395,9 @@ export const planShortcutRun = (config: MacActionsSettings, params: Params): Mac
+     params.input === undefined ? undefined : text(params.input, "input", { allowEmpty: true });
+   return {
+     kind: "shortcut-run",
+-    summary: `Run Shortcut: ${oneLine(name)}`,
+-    detail:
+-      input === undefined
+-        ? `Run the Shortcut "${name}" with no input.`
+-        : `Run the Shortcut "${name}" with this input:\n${input}`,
++    label: "Run Shortcut",
++    payload: [field("Shortcut", name), ...(input === undefined ? [] : [field("Input", input)])],
++    isRawScript: false,
+     name,
+     input,
+   };
+@@ -354,8 +405,9 @@ export const planShortcutRun = (config: MacActionsSettings, params: Params): Mac
+ 
+ export const planShortcutList = (config: MacActionsSettings): MacActionPlan => ({
+   kind: "shortcut-list",
+-  summary: "List enabled Shortcuts",
+-  detail: "List the names of the Shortcuts the user enabled for agents.",
++  label: "List enabled Shortcuts",
++  payload: [],
++  isRawScript: false,
+   names: config.shortcuts,
+ });
+ 
+diff --git a/apps/server/src/mcp/toolkits/macActions/handlers.ts b/apps/server/src/mcp/toolkits/macActions/handlers.ts
+index 849ad20..dd2c37b 100644
+--- a/apps/server/src/mcp/toolkits/macActions/handlers.ts
++++ b/apps/server/src/mcp/toolkits/macActions/handlers.ts
+@@ -10,8 +10,6 @@ import {
+ } from "../../../macActions/MacActions.ts";
+ import { MacActionsToolkit } from "./tools.ts";
+ 
+-const MAX_REASON_CHARS = 300;
+-
+ /**
+  * Every Mac action acts as the calling thread: the approval card lands on it. The handler
+  * checks the settings itself on each call (`runMacAction`); the tool list only follows them.
+@@ -26,9 +24,7 @@ const handle = (tool: string) =>
+         tool,
+         params,
+         threadId: thread.threadId,
+-        ...(reason === undefined || reason.trim() === ""
+-          ? {}
+-          : { reason: reason.trim().slice(0, MAX_REASON_CHARS) }),
++        ...(reason === undefined ? {} : { reason }),
+       });
+     }),
+   );
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+index 905a0b6..b0f572f 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -1,4 +1,5 @@
+ import { loadClaudeSdk } from "../../provider/ClaudeSdk.ts";
++import { MAC_ACTION_TOOL_NAMES } from "../../macActions/MacActions.ts";
+ import { providerSdkDirectory } from "@t3tools/shared/providerSdk";
+ import { productName } from "@t3tools/contracts/engineBrand";
+ import * as DocumentText from "../../provider/DocumentText.ts";
+@@ -1675,6 +1676,14 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
+   "mcp__t3-code__html_render",
+ ];
+ 
++/**
++ * The engine's Mac action tools. Each call raises its own approval card in the notch, so Claude's
++ * own permission prompt on top would ask the user twice. Pre-approve them even in read-only
++ * sandboxes, where only annotated read-only tools are otherwise pre-approved.
++ */
++export const CLAUDE_MAC_ACTION_MCP_ALLOWED_TOOLS: ReadonlyArray<string> =
++  MAC_ACTION_TOOL_NAMES.map((tool) => `mcp__t3-code__${tool}`);
++
+ // T3 waits can block for an hour; exceed Claude's default 60 s timeout.
+ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
+ 
+@@ -1694,7 +1703,7 @@ export function claudeMcpQueryOverrides(input: {
+     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
+   }
+   const mcpAllowedTools = input.readOnlySandbox
+-    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
++    ? [...CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS, ...CLAUDE_MAC_ACTION_MCP_ALLOWED_TOOLS]
+     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
+   return {
+     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+index 718ed75..154a793 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -81,6 +81,7 @@ import type {
+   SubagentMode,
+   ThreadId,
+ } from "@t3tools/contracts";
++import { MAC_ACTION_TOOL_NAMES } from "../../macActions/MacActions.ts";
+ import { getCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
+ import * as CodexClient from "effect-codex-app-server/client";
+ import * as CodexErrors from "effect-codex-app-server/errors";
+@@ -1402,12 +1403,12 @@ export const CODEX_THREAD_CONFIG = {
+  */
+ const CODEX_MULTI_AGENT_V2_TABLE_SINCE = [0, 169, 0] as const;
+ 
+-/** The version of the Codex app-server last initialized, for config that depends on it. */
+-let codexAppServerVersion: string | null = null;
+-
+-export const setCodexAppServerVersion = (version: string | null | undefined) => {
+-  codexAppServerVersion = version ?? null;
+-};
++/**
++ * Codex 0.169 reads `approval_mode` per MCP tool (`mcp_servers.<id>.tools.<tool>`). Earlier
++ * releases are not known to, so the key is only sent from there.
++ */
++export const codexSupportsMcpToolApprovalMode = (version: string | null | undefined): boolean =>
++  codexSupportsMultiAgentV2Table(version);
+ 
+ export function codexSupportsMultiAgentV2Table(version: string | null | undefined): boolean {
+   const parts = /^(\d+)\.(\d+)\.(\d+)/u.exec(version ?? "")?.slice(1).map(Number);
+@@ -1427,7 +1428,7 @@ export function codexSupportsMultiAgentV2Table(version: string | null | undefine
+  */
+ export const codexSubagentConfig = (
+   mode: SubagentMode,
+-  version: string | null | undefined = codexAppServerVersion,
++  version: string | null | undefined,
+ ): Readonly<Record<string, boolean>> =>
+   mode !== "sessions"
+     ? {}
+@@ -1442,9 +1443,11 @@ const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
+ const CODEX_T3_DIRECT_MCP_SERVER = "t3-code-direct";
+ const CODEX_DIRECT_ONLY_T3_TOOL = "t3_thread_wait";
+ 
+-function codexThreadRuntimeParams(input: {
++export function codexThreadRuntimeParams(input: {
+   readonly threadId: ThreadId | null;
+   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
++  /** Version of the app-server this thread runs on, for config that depends on it. */
++  readonly appServerVersion?: string | null;
+   readonly modelSelection?: { readonly model: string };
+   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+ }): {
+@@ -1466,7 +1469,11 @@ function codexThreadRuntimeParams(input: {
+     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
+     config: {
+       ...CODEX_THREAD_CONFIG,
+-      ...codexSubagentConfig(getCurrentSubagentMode()),
++      // The native spawn tools are only switched off when the engine's MCP session is attached,
++      // which is what carries `delegate_task` in their place. Without it the agent keeps them.
++      ...(mcpSession === undefined
++        ? {}
++        : codexSubagentConfig(getCurrentSubagentMode(), input.appServerVersion)),
+       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
+       ...(input.threadId === null
+         ? {}
+@@ -1475,7 +1482,19 @@ function codexThreadRuntimeParams(input: {
+         ? {}
+         : {
+             // Override only T3's servers so launch-argument MCP servers survive.
+-            "mcp_servers.t3-code": { ...t3Server, disabled_tools: [CODEX_DIRECT_ONLY_T3_TOOL] },
++            "mcp_servers.t3-code": {
++              ...t3Server,
++              disabled_tools: [CODEX_DIRECT_ONLY_T3_TOOL],
++              // Mac actions raise their own approval card on every call, so Codex's own MCP tool
++              // prompt would ask the user a second time.
++              ...(codexSupportsMcpToolApprovalMode(input.appServerVersion)
++                ? {
++                    tools: Object.fromEntries(
++                      MAC_ACTION_TOOL_NAMES.map((tool) => [tool, { approval_mode: "approve" }]),
++                    ),
++                  }
++                : {}),
++            },
+             // Code Mode runs a blocking wait as a nested call, and the model keeps working
+             // around it. A second, direct-only registration makes it a plain tool call.
+             [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+@@ -1751,6 +1770,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+             }),
+           ),
+         );
++        // Per app-server process: each instance reports its own version.
++        let appServerVersion: string | null = null;
+         const initialized = yield* Ref.make(false);
+         // Codex rejects a second initialize on the shared app-server.
+         const initializePermit = yield* Semaphore.make(1);
+@@ -1777,7 +1798,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 }),
+               );
+             const version = userAgent && /\/(\S+)/u.exec(userAgent)?.[1];
+-            if (version) setCodexAppServerVersion(version);
++            if (version) appServerVersion = version;
+             const advisory =
+               version && adapterOptions.compatibility
+                 ? yield* adapterOptions.compatibility(version)
+@@ -7257,6 +7278,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 client.request(
+                   "thread/start",
+                   codexThreadRuntimeParams({
++                    appServerVersion,
+                     threadId: threadInput.threadId,
+                     mcpSession,
+                     modelSelection: threadInput.modelSelection,
+@@ -7290,6 +7312,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+               const resume = resumeNativeThread(nativeThreadId, {
+                 excludeTurns: true,
+                 ...codexThreadRuntimeParams({
++                    appServerVersion,
+                   threadId: appThreadId,
+                   mcpSession: yield* readMcpSession(appThreadId),
+                   ...(threadInput.modelSelection === undefined
+@@ -8040,6 +8063,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 yield* resumeNativeThread(threadId, {
+                   excludeTurns: true,
+                   ...codexThreadRuntimeParams({
++                    appServerVersion,
+                     threadId: threadInput.providerThread.appThreadId,
+                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
+                     modelSelection: input.modelSelection,
+@@ -8089,6 +8113,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 threadId,
+                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
+                 ...codexThreadRuntimeParams({
++                    appServerVersion,
+                   threadId: threadInput.targetThreadId,
+                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                   ...(threadInput.modelSelection === undefined
+diff --git a/apps/server/src/orchestration-v2/MacActionApproval.test.ts b/apps/server/src/orchestration-v2/MacActionApproval.test.ts
+index c00eb3c..18612fb 100644
+--- a/apps/server/src/orchestration-v2/MacActionApproval.test.ts
++++ b/apps/server/src/orchestration-v2/MacActionApproval.test.ts
+@@ -21,7 +21,7 @@ interface World {
+   readonly written: Array<OrchestrationV2DomainEvent>;
+ }
+ 
+-const makeLayer = (world: World) => {
++const makeLayer = (world: World, options?: { readonly denyCooldownMs?: number }) => {
+   const run = { id: "run-1", rootNodeId: "node-root" };
+   const sink = {
+     write: ({ events }: { readonly events: ReadonlyArray<OrchestrationV2DomainEvent> }) =>
+@@ -61,7 +61,7 @@ const makeLayer = (world: World) => {
+       approvalTurnItem: ({ requestId }: { requestId: string }) => `item-${requestId}`,
+     },
+   };
+-  return MacActionApproval.layer.pipe(
++  return MacActionApproval.makeLayer(options).pipe(
+     Layer.provide(
+       Layer.mergeAll(
+         Layer.succeed(EventSink.EventSinkV2, sink as never),
+@@ -82,17 +82,20 @@ const newWorld = (): World => ({
+ const withService = <A>(
+   world: World,
+   use: (service: MacActionApproval.MacActionApprovalShape) => Effect.Effect<A>,
++  options?: { readonly denyCooldownMs?: number },
+ ) =>
+   Effect.runPromise(
+     Effect.gen(function* () {
+       return yield* use(yield* MacActionApproval.MacActionApprovalService);
+-    }).pipe(Effect.provide(makeLayer(world))),
++    }).pipe(Effect.provide(makeLayer(world, options))),
+   );
+ 
+ const ask = {
+   threadId,
+-  summary: "Open app: Safari",
+-  detail: 'Open and bring forward the app "Safari".',
++  label: "Open app",
++  payload: [{ label: "App", value: "Safari" }],
++  reason: "to show the docs",
++  isRawScript: false,
+ };
+ 
+ const requestFor = (world: World) => {
+@@ -120,8 +123,15 @@ describe("MacActionApproval", () => {
+           throw new Error("no approval item");
+         }
+         expect(item.payload.status).toBe("waiting");
+-        expect(item.payload.appName).toBe("Open app: Safari");
+-        expect(item.payload.reason).toContain("Safari");
++        expect(item.payload.appName).toBe("Open app");
++        expect(item.payload.reason).toBe("to show the docs");
++        expect(item.payload.macAction).toEqual({
++          label: "Open app",
++          payload: [{ label: "App", value: "Safari" }],
++          reason: "to show the docs",
++          isRawScript: false,
++        });
++        expect(request.nativeRequestRef?.nativeId.startsWith("mac-action:")).toBe(true);
+         expect(item.payload.requestKind).toBe("mcp-elicitation");
+         const node = world.written.find((event) => event.type === "node.updated");
+         if (node?.type !== "node.updated") throw new Error("no node");
+@@ -266,4 +276,52 @@ describe("MacActionApproval", () => {
+     expect(outcome).toEqual({ status: "denied", reason: "no-active-turn" });
+     expect(world.written).toHaveLength(0);
+   });
++
++  test("a fourth pending card on a thread is refused; another thread is not", async () => {
++    const world = newWorld();
++    await withService(world, (service) =>
++      Effect.gen(function* () {
++        const fibers = [];
++        for (let index = 0; index < MacActionApproval.MAC_ACTION_MAX_PENDING_PER_THREAD; index++) {
++          fibers.push(yield* Effect.forkChild(service.request(ask)));
++        }
++        yield* Effect.sleep("50 millis");
++        expect(yield* service.request(ask)).toEqual({
++          status: "denied",
++          reason: "too-many-pending",
++        });
++        // Answering one frees a slot.
++        const first = world.written.find((event) => event.type === "runtime-request.updated");
++        if (first?.type !== "runtime-request.updated") throw new Error("missing");
++        yield* service.resolve(first.payload.id, "accept");
++        yield* Fiber.join(fibers[0]!);
++        const next = yield* Effect.forkChild(service.request(ask));
++        yield* Effect.sleep("30 millis");
++        expect(next.pollUnsafe()).toBeUndefined();
++        yield* Fiber.interrupt(next);
++        for (const fiber of fibers.slice(1)) yield* Fiber.interrupt(fiber);
++      }),
++    );
++  });
++
++  test("a denial starts a cooldown on that thread, which then ends", async () => {
++    const world = newWorld();
++    await withService(
++      world,
++      (service) =>
++        Effect.gen(function* () {
++          const fiber = yield* Effect.forkChild(service.request(ask));
++          yield* Effect.sleep("30 millis");
++          yield* service.resolve(requestFor(world).id, "decline");
++          expect(yield* Fiber.join(fiber)).toEqual({ status: "denied", reason: "declined" });
++          expect(yield* service.request(ask)).toEqual({ status: "denied", reason: "cooling-down" });
++          yield* Effect.sleep("300 millis");
++          const again = yield* Effect.forkChild(service.request(ask));
++          yield* Effect.sleep("30 millis");
++          expect(again.pollUnsafe()).toBeUndefined();
++          yield* Fiber.interrupt(again);
++        }),
++      { denyCooldownMs: 250 },
++    );
++  });
+ });
+diff --git a/apps/server/src/orchestration-v2/MacActionApproval.ts b/apps/server/src/orchestration-v2/MacActionApproval.ts
+index 202202a..df00341 100644
+--- a/apps/server/src/orchestration-v2/MacActionApproval.ts
++++ b/apps/server/src/orchestration-v2/MacActionApproval.ts
+@@ -12,6 +12,8 @@
+  * always" count as one approval: nothing is remembered.
+  */
+ import {
++  type MacActionApprovalCard,
++  type MacActionPayloadField,
+   type OrchestrationV2DomainEvent,
+   type OrchestrationV2ExecutionNode,
+   type OrchestrationV2RuntimeRequest,
+@@ -37,19 +39,34 @@ export const MAC_ACTION_REQUEST_PREFIX = "mac-action";
+ export const MAC_ACTION_APPROVAL_TIMEOUT = Duration.minutes(10);
+ const WATCH_INTERVAL = Duration.seconds(1);
+ 
++/** At most this many Mac action cards wait on one thread. Further calls fail until one is answered. */
++export const MAC_ACTION_MAX_PENDING_PER_THREAD = 3;
++/** After the user denies a Mac action, the same thread cannot raise another for this long. */
++export const MAC_ACTION_DENY_COOLDOWN_MS = 5_000;
++
+ export interface MacActionApprovalRequest {
+   readonly threadId: ThreadId;
+-  /** One line the card shows as the action, such as "Open app: Safari". */
+-  readonly summary: string;
+-  /** Everything the user needs to judge it: parameters, or the full script. */
+-  readonly detail: string;
++  /** Short action name the card shows, such as "Open URL". */
++  readonly label: string;
++  /** Exactly what will run, verbatim. */
++  readonly payload: ReadonlyArray<MacActionPayloadField>;
++  /** The agent's reason: one line, at most 300 characters. */
++  readonly reason?: string;
++  /** Raw AppleScript: the app must not offer quick approval. */
++  readonly isRawScript: boolean;
+ }
+ 
+ export type MacActionApprovalOutcome =
+   | { readonly status: "approved" }
+   | {
+       readonly status: "denied";
+-      readonly reason: "declined" | "interrupted" | "timed-out" | "no-active-turn";
++      readonly reason:
++        | "declined"
++        | "interrupted"
++        | "timed-out"
++        | "no-active-turn"
++        | "too-many-pending"
++        | "cooling-down";
+     };
+ 
+ export interface MacActionApprovalShape {
+@@ -73,9 +90,11 @@ export class MacActionApprovalService extends Context.Service<
+ const isApproval = (decision: ProviderApprovalDecision | undefined) =>
+   decision === "accept" || decision === "acceptForSession" || decision === "acceptAlways";
+ 
+-export const layer = Layer.effect(
+-  MacActionApprovalService,
+-  Effect.gen(function* () {
++export const makeLayer = (options?: { readonly denyCooldownMs?: number }) => {
++  const denyCooldownMs = options?.denyCooldownMs ?? MAC_ACTION_DENY_COOLDOWN_MS;
++  return Layer.effect(
++    MacActionApprovalService,
++    Effect.gen(function* () {
+     const eventSink = yield* EventSink.EventSinkV2;
+     const projections = yield* ProjectionStore.ProjectionStoreV2;
+     const idAllocator = yield* IdAllocator.IdAllocatorV2;
+@@ -94,7 +113,7 @@ export const layer = Layer.effect(
+       }
+     };
+ 
+-    const request = Effect.fn("MacActionApproval.request")(function* (input) {
++    const request = Effect.fn("MacActionApproval.request")(function* (input: MacActionApprovalRequest) {
+       const context = yield* projections.getRunningTurnContext(input.threadId);
+       const { run, providerThread, providerTurn } = context;
+       const providerSessionId = providerThread?.providerSessionId ?? null;
+@@ -149,6 +168,12 @@ export const layer = Layer.effect(
+         createdAt,
+         resolvedAt: null,
+       };
++      const card: MacActionApprovalCard = {
++        label: input.label,
++        payload: input.payload,
++        ...(input.reason === undefined ? {} : { reason: input.reason }),
++        isRawScript: input.isRawScript,
++      };
+       const turnItem: OrchestrationV2TurnItem = {
+         id: idAllocator.derive.approvalTurnItem({ requestId }),
+         threadId: input.threadId,
+@@ -167,9 +192,11 @@ export const layer = Layer.effect(
+         type: "approval_request",
+         requestId,
+         requestKind: "mcp-elicitation",
+-        appName: input.summary,
+-        reason: input.detail,
+-        prompt: input.detail,
++        // Fallback text for clients that do not read `macAction`.
++        appName: input.label,
++        ...(input.reason === undefined ? {} : { reason: input.reason }),
++        prompt: input.payload.map((entry) => `${entry.label}: ${entry.value}`).join("\n"),
++        macAction: card,
+       };
+       const event = <Type extends OrchestrationV2DomainEvent["type"]>(
+         type: Type,
+@@ -274,18 +301,53 @@ export const layer = Layer.effect(
+           : Deferred.succeed(pending, decision).pipe(Effect.as(true));
+       });
+ 
+-    return MacActionApprovalService.of({
+-      // A failed read of the projection means no turn we can ask on: deny.
+-      request: (input) =>
+-        request(input).pipe(
++    // Per thread: cards waiting now, and when a denial's cooldown ends. The check and the count
++    // happen in one synchronous step, so concurrent calls cannot both take the last slot.
++    const pendingByThread = new Map<ThreadId, number>();
++    const cooldownUntil = new Map<ThreadId, number>();
++
++    const gated = (input: MacActionApprovalRequest): Effect.Effect<MacActionApprovalOutcome> =>
++      Effect.suspend(() => {
++        const now = Date.now();
++        const until = cooldownUntil.get(input.threadId);
++        if (until !== undefined) {
++          if (now < until) {
++            return Effect.succeed({ status: "denied", reason: "cooling-down" } as const);
++          }
++          cooldownUntil.delete(input.threadId);
++        }
++        const pending = pendingByThread.get(input.threadId) ?? 0;
++        if (pending >= MAC_ACTION_MAX_PENDING_PER_THREAD) {
++          return Effect.succeed({ status: "denied", reason: "too-many-pending" } as const);
++        }
++        pendingByThread.set(input.threadId, pending + 1);
++        const release = Effect.sync(() => {
++          const left = (pendingByThread.get(input.threadId) ?? 1) - 1;
++          if (left <= 0) pendingByThread.delete(input.threadId);
++          else pendingByThread.set(input.threadId, left);
++        });
++        return request(input).pipe(
++          // A failed read of the projection means no turn we can ask on: deny.
+           Effect.catch(() =>
+             Effect.succeed({
+               status: "denied",
+               reason: "no-active-turn",
+             } as MacActionApprovalOutcome),
+           ),
+-        ),
+-      resolve,
+-    });
+-  }),
+-);
++          Effect.tap((outcome) =>
++            Effect.sync(() => {
++              if (outcome.status === "denied" && outcome.reason === "declined") {
++                cooldownUntil.set(input.threadId, Date.now() + denyCooldownMs);
++              }
++            }),
++          ),
++          Effect.ensuring(release),
++        );
++      });
++
++    return MacActionApprovalService.of({ request: gated, resolve });
++    }),
++  );
++};
++
++export const layer = makeLayer();
+diff --git a/apps/server/src/orchestration-v2/NativeSubagentPromotion.test.ts b/apps/server/src/orchestration-v2/NativeSubagentPromotion.test.ts
+new file mode 100644
+index 0000000..e056e11
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/NativeSubagentPromotion.test.ts
+@@ -0,0 +1,170 @@
++import { describe, expect, test } from "bun:test";
++import { CommandId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as Ref from "effect/Ref";
++
++import {
++  PROMOTION_STILL_RUNNING_MESSAGE,
++  promoteNativeSubagent,
++  type PromotionDeps,
++} from "./NativeSubagentPromotion.ts";
++
++const PARENT = ThreadId.make("parent");
++const NATIVE = ThreadId.make("native-1");
++const PROMOTED = ThreadId.make("promoted:native-1");
++
++const command = {
++  type: "message.dispatch",
++  commandId: CommandId.make("command-1"),
++  threadId: NATIVE,
++  text: "keep going",
++  creationSource: "user",
++} as never;
++
++const thread = (overrides: Record<string, unknown>) =>
++  ({
++    id: PARENT,
++    projectId: "project-1",
++    title: "Parent",
++    providerInstanceId: "codex",
++    modelSelection: { instanceId: "codex", model: "gpt" },
++    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: PARENT },
++    forkedFrom: null,
++    creationSource: "user",
++    runtimeMode: "approval-required",
++    interactionMode: "default",
++    branch: null,
++    worktreePath: null,
++    ...overrides,
++  }) as never;
++
++const native = thread({
++  id: NATIVE,
++  title: "/root/weather",
++  creationSource: "provider",
++  lineage: { parentThreadId: PARENT, relationshipToParent: "subagent", rootThreadId: PARENT },
++  forkedFrom: { type: "node", nodeId: "native-node" },
++});
++
++interface World {
++  existing: unknown;
++  nativeStatus: string;
++  nativeRuns: Array<{ status: string }>;
++}
++
++const harness = (world: World) => {
++  const events = Ref.makeUnsafe<Array<OrchestrationV2DomainEvent>>([]);
++  const deps = {
++    readOnlyError: () => ({ _tag: "ReadOnly" }),
++    refusedError: (_c: unknown, _t: unknown, reason: string) => ({ _tag: "Refused", reason }),
++    dispatchError: (_c: unknown, cause: string) => ({ _tag: "Dispatch", cause }),
++    findThread: (id: string) => Effect.succeed(id === PROMOTED ? world.existing : null),
++    parentRecords: () =>
++      Effect.succeed({
++        thread: thread({}),
++        runs: [{ id: "run-1", ordinal: 1, rootNodeId: "root", providerThreadId: null }],
++        subagents: [
++          {
++            id: "native-node",
++            origin: "provider_native",
++            childThreadId: NATIVE,
++            runId: "run-1",
++            parentNodeId: "root",
++            status: world.nativeStatus,
++            prompt: "check the weather",
++            result: "sunny",
++          },
++        ],
++        providerTurns: [],
++        attempts: [],
++      }),
++    nativeRecords: () => Effect.succeed({ runs: world.nativeRuns, turnItems: [] }),
++    adapter: () => Effect.succeed({ driver: "codex" }),
++    idAllocator: {
++      derive: {
++        delegatedTaskNode: ({ commandId }: { commandId: string }) => `node:${commandId}`,
++        delegatedTaskTurnItem: ({ commandId }: { commandId: string }) => `item:${commandId}`,
++      },
++    },
++    emit: (sink: Ref.Ref<Array<OrchestrationV2DomainEvent>>) => (event: unknown) =>
++      Ref.update(sink, (all) => [...all, event as OrchestrationV2DomainEvent]),
++    nextTurnItemOrdinal: () => Effect.succeed(1),
++    providerTurnForRun: () => undefined,
++  } as unknown as PromotionDeps<unknown>;
++  const run = () =>
++    Effect.runPromise(
++      promoteNativeSubagent(deps, command, native, events).pipe(Effect.exit),
++    );
++  return { run, events: () => Ref.getUnsafe(events) };
++};
++
++const failureOf = (exit: Exit.Exit<unknown, unknown>) => {
++  if (Exit.isSuccess(exit)) throw new Error("expected a failure");
++  const fail = exit.cause.reasons.find((reason) => reason._tag === "Fail");
++  if (fail === undefined || fail._tag !== "Fail") throw new Error("expected a typed failure");
++  return fail.error as { readonly _tag: string; readonly reason?: string; readonly cause?: string };
++};
++
++describe("promoteNativeSubagent", () => {
++  test("creates the twin once, under the same parent, and sends the message there", async () => {
++    const h = harness({ existing: null, nativeStatus: "completed", nativeRuns: [] });
++    const exit = await h.run();
++    if (!Exit.isSuccess(exit)) throw new Error("expected success");
++    expect(exit.value.created).toBe(true);
++    expect(exit.value.threadId).toBe(PROMOTED);
++    expect(exit.value.text).toContain("keep going");
++    expect(exit.value.text).toContain("check the weather");
++    const created = h.events().filter((event) => event.type === "thread.created");
++    expect(created).toHaveLength(1);
++    const child = (created[0] as { payload: { id: string; lineage: { parentThreadId: string } } })
++      .payload;
++    expect(child.id).toBe(PROMOTED);
++    expect(child.lineage.parentThreadId).toBe(PARENT);
++  });
++
++  test("a second message finds the twin and creates nothing", async () => {
++    const twin = thread({
++      id: PROMOTED,
++      lineage: { parentThreadId: PARENT, relationshipToParent: "subagent", rootThreadId: PARENT },
++    });
++    const h = harness({ existing: twin, nativeStatus: "completed", nativeRuns: [] });
++    const exit = await h.run();
++    if (!Exit.isSuccess(exit)) throw new Error("expected success");
++    expect(exit.value).toEqual({ threadId: PROMOTED, text: "keep going", created: false });
++    expect(h.events()).toHaveLength(0);
++  });
++
++  test("an agent that is still working is not promoted", async () => {
++    for (const world of [
++      { existing: null, nativeStatus: "running", nativeRuns: [] },
++      { existing: null, nativeStatus: "completed", nativeRuns: [{ status: "running" }] },
++    ]) {
++      const h = harness(world);
++      const error = failureOf(await h.run());
++      expect(error._tag).toBe("Refused");
++      expect(error.reason).toBe(PROMOTION_STILL_RUNNING_MESSAGE);
++      expect(h.events()).toHaveLength(0);
++    }
++  });
++
++  test("a thread that holds the id but belongs to another parent or project is refused", async () => {
++    for (const existing of [
++      thread({
++        id: PROMOTED,
++        lineage: { parentThreadId: "someone-else", relationshipToParent: "subagent", rootThreadId: "x" },
++      }),
++      thread({
++        id: PROMOTED,
++        projectId: "other-project",
++        lineage: { parentThreadId: PARENT, relationshipToParent: "subagent", rootThreadId: PARENT },
++      }),
++    ]) {
++      const h = harness({ existing, nativeStatus: "completed", nativeRuns: [] });
++      const error = failureOf(await h.run());
++      expect(error._tag).toBe("Dispatch");
++      expect(error.cause).toContain("does not belong");
++      expect(h.events()).toHaveLength(0);
++    }
++  });
++});
+diff --git a/apps/server/src/orchestration-v2/NativeSubagentPromotion.ts b/apps/server/src/orchestration-v2/NativeSubagentPromotion.ts
+new file mode 100644
+index 0000000..8ccc155
+--- /dev/null
++++ b/apps/server/src/orchestration-v2/NativeSubagentPromotion.ts
+@@ -0,0 +1,278 @@
++/**
++ * A message to a provider-native subagent promotes it: an app-owned sub-session under the same
++ * parent, seeded with the native agent's history, takes the message instead. The twin's id comes
++ * from the native thread's, so a second message finds it. The parent gets a completed app-owned
++ * task for it, which is what lets the follow-up bookkeeping treat it like any delegated child.
++ *
++ * The orchestrator passes in its own helpers; keeping them as inputs is what lets this run
++ * against a fake projection in tests.
++ */
++import {
++  CommandId,
++  isOrchestrationV2WorkActive,
++  type OrchestrationV2AppThread,
++  type OrchestrationV2Command,
++  type OrchestrationV2DomainEvent,
++  type OrchestrationV2ExecutionNode,
++  type OrchestrationV2Run,
++  type OrchestrationV2Subagent,
++  type OrchestrationV2ThreadProjection,
++  type OrchestrationV2TurnItem,
++  type ProviderInstanceId,
++  promotedSubagentThreadId,
++  type ThreadId,
++} from "@t3tools/contracts";
++import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++import type * as Ref from "effect/Ref";
++
++import { isActiveRun } from "./CommandPolicy.ts";
++import {
++  buildSubagentPromotionContext,
++  promotedSubagentTitle,
++  withPromotionContext,
++} from "./SubagentPromotion.ts";
++
++export const PROMOTION_STILL_RUNNING_MESSAGE =
++  "This agent is still working. Message it after it finishes.";
++
++type MessageCommand = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
++type Events = Ref.Ref<Array<OrchestrationV2DomainEvent>>;
++
++export interface PromotionDeps<E> {
++  readonly readOnlyError: (command: MessageCommand) => E;
++  readonly refusedError: (command: MessageCommand, threadId: ThreadId, reason: string) => E;
++  readonly dispatchError: (command: MessageCommand, cause: string) => E;
++  /** Includes tombstones. Null when no such thread. */
++  readonly findThread: (threadId: ThreadId) => Effect.Effect<OrchestrationV2AppThread | null, E>;
++  readonly parentRecords: (
++    command: MessageCommand,
++    threadId: ThreadId,
++  ) => Effect.Effect<
++    Pick<
++      OrchestrationV2ThreadProjection,
++      "thread" | "runs" | "subagents" | "providerTurns" | "attempts"
++    >,
++    E
++  >;
++  readonly nativeRecords: (
++    command: MessageCommand,
++    threadId: ThreadId,
++  ) => Effect.Effect<Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">, E>;
++  readonly adapter: (
++    command: MessageCommand,
++    providerInstanceId: ProviderInstanceId,
++  ) => Effect.Effect<{ readonly driver: OrchestrationV2Subagent["driver"] }, E>;
++  readonly idAllocator: {
++    readonly derive: {
++      readonly delegatedTaskNode: (input: { readonly commandId: CommandId }) => OrchestrationV2ExecutionNode["id"];
++      readonly delegatedTaskTurnItem: (input: { readonly commandId: CommandId }) => OrchestrationV2TurnItem["id"];
++    };
++  };
++  readonly emit: (
++    events: Events,
++    command: MessageCommand,
++  ) => (event: any) => Effect.Effect<unknown, E>;
++  readonly nextTurnItemOrdinal: (
++    projection: Pick<OrchestrationV2ThreadProjection, "thread">,
++  ) => Effect.Effect<number, E>;
++  readonly providerTurnForRun: (
++    projection: Pick<OrchestrationV2ThreadProjection, "providerTurns" | "attempts">,
++    run: OrchestrationV2Run,
++  ) => { readonly id: NonNullable<OrchestrationV2TurnItem["providerTurnId"]> } | undefined;
++}
++
++export type PromotionResult =
++  | { readonly threadId: ThreadId; readonly text: string; readonly created: boolean };
++
++export const promoteNativeSubagent = Effect.fn("orchestrationV2.dispatch.promoteNativeSubagent")(
++  function* <E>(
++    deps: PromotionDeps<E>,
++    command: MessageCommand,
++    native: OrchestrationV2AppThread,
++    events: Events,
++  ) {
++    const parentThreadId = native.lineage.parentThreadId;
++    const nativeNodeId = native.forkedFrom?.type === "node" ? native.forkedFrom.nodeId : undefined;
++    if (parentThreadId === null) return yield* Effect.fail(deps.readOnlyError(command));
++    const promotedId = promotedSubagentThreadId(native.id);
++    const existing = yield* deps.findThread(promotedId);
++    if (existing !== null) {
++      // Only this native agent's own twin: same parent, same project. Anything else holding the id
++      // is not ours to send the message to.
++      if (
++        existing.lineage.parentThreadId !== parentThreadId ||
++        existing.projectId !== native.projectId
++      ) {
++        return yield* Effect.fail(
++          deps.dispatchError(
++            command,
++            `Thread ${promotedId} already exists and does not belong to this subagent's parent. The message was not sent.`,
++          ),
++        );
++      }
++      return { threadId: promotedId, text: command.text, created: false as const };
++    }
++    const parent = yield* deps.parentRecords(command, parentThreadId);
++    const nativeTask = parent.subagents.find(
++      (task) =>
++        task.origin === "provider_native" &&
++        (task.id === nativeNodeId || task.childThreadId === native.id),
++    );
++    const run =
++      parent.runs.find((candidate) => candidate.id === nativeTask?.runId) ??
++      parent.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
++    if (run === undefined || run.rootNodeId === null) {
++      return yield* Effect.fail(
++        deps.dispatchError(command, `Subagent ${native.id} has no parent run to continue under.`),
++      );
++    }
++    const history = yield* deps.nativeRecords(command, native.id);
++    // A native agent that is still working owns its provider thread. Promoting now would fork its
++    // history mid-run, so the message waits until it finishes.
++    if (
++      (nativeTask !== undefined && isOrchestrationV2WorkActive(nativeTask.status)) ||
++      history.runs.some(isActiveRun)
++    ) {
++      return yield* Effect.fail(deps.refusedError(command, native.id, PROMOTION_STILL_RUNNING_MESSAGE));
++    }
++    const adapter = yield* deps.adapter(command, native.providerInstanceId);
++    const now = yield* DateTime.now;
++    const title = promotedSubagentTitle(native.title);
++    const taskId = deps.idAllocator.derive.delegatedTaskNode({
++      commandId: CommandId.make(`promote:${native.id}`),
++    });
++    const task: OrchestrationV2Subagent = {
++      id: taskId,
++      threadId: parentThreadId,
++      runId: run.id,
++      parentNodeId: nativeTask?.parentNodeId ?? run.rootNodeId,
++      origin: "app_owned",
++      createdBy: "user",
++      driver: adapter.driver,
++      providerInstanceId: native.providerInstanceId,
++      providerThreadId: null,
++      childThreadId: promotedId,
++      nativeTaskRef: null,
++      prompt: nativeTask?.prompt ?? "",
++      title,
++      model: native.modelSelection.model,
++      modelSelection: native.modelSelection,
++      // The twin's first run is this task's run; its result and status sync back when it ends.
++      status: "running",
++      result: null,
++      startedAt: now,
++      completedAt: null,
++      updatedAt: now,
++    };
++    const node: OrchestrationV2ExecutionNode = {
++      id: taskId,
++      threadId: parentThreadId,
++      runId: run.id,
++      parentNodeId: task.parentNodeId,
++      rootNodeId: run.rootNodeId,
++      kind: "subagent",
++      status: "running",
++      countsForRun: false,
++      providerThreadId: null,
++      providerTurnId: null,
++      nativeItemRef: null,
++      runtimeRequestId: null,
++      checkpointScopeId: null,
++      startedAt: now,
++      completedAt: null,
++    };
++    const turnItem: OrchestrationV2TurnItem = {
++      id: deps.idAllocator.derive.delegatedTaskTurnItem({
++        commandId: CommandId.make(`promote:${native.id}`),
++      }),
++      threadId: parentThreadId,
++      runId: run.id,
++      nodeId: taskId,
++      providerThreadId: run.providerThreadId,
++      providerTurnId: deps.providerTurnForRun(parent, run)?.id ?? null,
++      nativeItemRef: null,
++      parentItemId: null,
++      ordinal: yield* deps.nextTurnItemOrdinal(parent),
++      status: "running",
++      title,
++      startedAt: now,
++      completedAt: null,
++      updatedAt: now,
++      type: "subagent",
++      subagentId: taskId,
++      origin: "app_owned",
++      driver: adapter.driver,
++      providerInstanceId: native.providerInstanceId,
++      childThreadId: promotedId,
++      prompt: task.prompt,
++      result: null,
++    };
++    const child: OrchestrationV2AppThread = {
++      ...makeSubagentChildThread({
++        parentThread: parent.thread,
++        childThreadId: promotedId,
++        parentNodeId: taskId,
++        activeProviderThreadId: null,
++        providerInstanceId: native.providerInstanceId,
++        modelSelection: native.modelSelection,
++        title,
++        now,
++        createdBy: "user",
++        creationSource: command.creationSource,
++      }),
++      projectId: native.projectId,
++      branch: native.branch,
++      worktreePath: native.worktreePath,
++      runtimeMode: native.runtimeMode,
++      interactionMode: native.interactionMode,
++    };
++    const emitEvent = deps.emit(events, command);
++    yield* emitEvent({
++      type: "thread.created",
++      threadId: promotedId,
++      driver: adapter.driver,
++      providerInstanceId: native.providerInstanceId,
++      occurredAt: now,
++      payload: child,
++    });
++    yield* emitEvent({
++      type: "node.updated",
++      threadId: parentThreadId,
++      runId: run.id,
++      nodeId: taskId,
++      occurredAt: now,
++      payload: node,
++    });
++    yield* emitEvent({
++      type: "subagent.updated",
++      threadId: parentThreadId,
++      runId: run.id,
++      nodeId: taskId,
++      occurredAt: now,
++      payload: task,
++    });
++    yield* emitEvent({
++      type: "turn-item.updated",
++      threadId: parentThreadId,
++      runId: run.id,
++      nodeId: taskId,
++      occurredAt: now,
++      payload: turnItem,
++    });
++    return {
++      threadId: promotedId,
++      created: true as const,
++      text: withPromotionContext(
++        buildSubagentPromotionContext({
++          title,
++          task: task.prompt,
++          result: nativeTask?.result ?? null,
++          items: history.turnItems,
++        }),
++        command.text,
++      ),
++    };
++  },
++);
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index 9f18785..a3ea06f 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -28,7 +28,6 @@ import {
+   isCompactionCommandMessage,
+   isOrchestrationV2WorkActive,
+   isProviderNativeSubagentThread,
+-  promotedSubagentThreadId,
+   MessageId,
+   type NodeId,
+   type ModelSelection,
+@@ -193,11 +192,7 @@ import {
+   ThreadForkServiceV2,
+ } from "./ThreadForkService.ts";
+ import { planThreadDeletion } from "./ThreadDeletion.ts";
+-import {
+-  buildSubagentPromotionContext,
+-  promotedSubagentTitle,
+-  withPromotionContext,
+-} from "./SubagentPromotion.ts";
++import { promoteNativeSubagent as promoteNativeSubagentThread } from "./NativeSubagentPromotion.ts";
+ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+ import * as ServerSettings from "../serverSettings.ts";
+ 
+@@ -283,6 +278,16 @@ export class OrchestratorSubagentThreadReadOnlyError extends Schema.TaggedError<
+   }
+ }
+ 
++/** A message to a provider-native subagent that cannot be promoted. `reason` is meant for the user. */
++export class OrchestratorSubagentPromotionRefusedError extends Schema.TaggedError<OrchestratorSubagentPromotionRefusedError>()(
++  "OrchestratorSubagentPromotionRefusedError",
++  { commandId: CommandId, threadId: ThreadId, reason: Schema.String },
++) {
++  override get message(): string {
++    return this.reason;
++  }
++}
++
+ export class OrchestratorThreadAboveModeLimitError extends Schema.TaggedError<OrchestratorThreadAboveModeLimitError>()(
+   "OrchestratorThreadAboveModeLimitError",
+   {
+@@ -370,6 +375,7 @@ export const OrchestratorV2Error = Schema.Union([
+   OrchestratorCommandPreviouslyRejectedError,
+   OrchestratorCommandIdConflictError,
+   OrchestratorSubagentThreadReadOnlyError,
++  OrchestratorSubagentPromotionRefusedError,
+   OrchestratorThreadAboveModeLimitError,
+   OrchestratorProviderSelectionBusyError,
+   OrchestratorRuntimeModeAboveCeilingError,
+@@ -8735,199 +8741,66 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+     });
+   });
+ 
+-  /**
+-   * A message to a provider-native subagent promotes it: an app-owned sub-session under the same
+-   * parent, seeded with the native agent's history, takes the message instead. The twin's id comes
+-   * from the native thread's, so a second message finds it. The parent gets a completed app-owned
+-   * task for it, which is what lets the follow-up bookkeeping treat it like any delegated child.
+-   */
+-  const promoteNativeSubagent = Effect.fn("orchestrationV2.dispatch.promoteNativeSubagent")(
+-    function* (
+-      command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+-      native: OrchestrationV2AppThread,
+-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+-    ) {
+-      const parentThreadId = native.lineage.parentThreadId;
+-      const nativeNodeId = native.forkedFrom?.type === "node" ? native.forkedFrom.nodeId : undefined;
+-      if (parentThreadId === null) {
+-        return yield* new OrchestratorSubagentThreadReadOnlyError({
+-          commandId: command.commandId,
+-          threadId: command.threadId,
+-        });
+-      }
+-      const promotedId = promotedSubagentThreadId(native.id);
+-      if ((yield* findThread(promotedId)) !== null) {
+-        return { threadId: promotedId, text: command.text, created: false as const };
+-      }
+-      const parent = yield* projectionStore
+-        .getThreadRecords(parentThreadId, ["runs", "subagents", "providerTurns", "attempts"])
+-        .pipe(mapDispatchError(command));
+-      const nativeTask = parent.subagents.find(
+-        (task) =>
+-          task.origin === "provider_native" &&
+-          (task.id === nativeNodeId || task.childThreadId === native.id),
+-      );
+-      const run =
+-        parent.runs.find((candidate) => candidate.id === nativeTask?.runId) ??
+-        parent.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+-      if (run === undefined || run.rootNodeId === null) {
+-        return yield* new OrchestratorDispatchError({
+-          commandId: command.commandId,
+-          commandType: command.type,
+-          cause: `Subagent ${native.id} has no parent run to continue under.`,
+-        });
+-      }
+-      const history = yield* projectionStore
+-        .getThreadRecords(native.id, ["turnItems"])
+-        .pipe(mapDispatchError(command));
+-      const adapter = yield* providerAdapters.get(native.providerInstanceId).pipe(
+-        Effect.mapError(
+-          (cause) =>
+-            new OrchestratorProviderAdapterError({
+-              commandId: command.commandId,
+-              providerInstanceId: native.providerInstanceId,
+-              cause,
+-            }),
+-        ),
+-      );
+-      const now = yield* DateTime.now;
+-      const title = promotedSubagentTitle(native.title);
+-      const taskId = idAllocator.derive.delegatedTaskNode({
+-        commandId: CommandId.make(`promote:${native.id}`),
+-      });
+-      const task: OrchestrationV2Subagent = {
+-        id: taskId,
+-        threadId: parentThreadId,
+-        runId: run.id,
+-        parentNodeId: nativeTask?.parentNodeId ?? run.rootNodeId,
+-        origin: "app_owned",
+-        createdBy: "user",
+-        driver: adapter.driver,
+-        providerInstanceId: native.providerInstanceId,
+-        providerThreadId: null,
+-        childThreadId: promotedId,
+-        nativeTaskRef: null,
+-        prompt: nativeTask?.prompt ?? "",
+-        title,
+-        model: native.modelSelection.model,
+-        modelSelection: native.modelSelection,
+-        // The twin's first run is this task's run; its result and status sync back when it ends.
+-        status: "running",
+-        result: null,
+-        startedAt: now,
+-        completedAt: null,
+-        updatedAt: now,
+-      };
+-      const node: OrchestrationV2ExecutionNode = {
+-        id: taskId,
+-        threadId: parentThreadId,
+-        runId: run.id,
+-        parentNodeId: task.parentNodeId,
+-        rootNodeId: run.rootNodeId,
+-        kind: "subagent",
+-        status: "running",
+-        countsForRun: false,
+-        providerThreadId: null,
+-        providerTurnId: null,
+-        nativeItemRef: null,
+-        runtimeRequestId: null,
+-        checkpointScopeId: null,
+-        startedAt: now,
+-        completedAt: null,
+-      };
+-      const turnItem: OrchestrationV2TurnItem = {
+-        id: idAllocator.derive.delegatedTaskTurnItem({
+-          commandId: CommandId.make(`promote:${native.id}`),
+-        }),
+-        threadId: parentThreadId,
+-        runId: run.id,
+-        nodeId: taskId,
+-        providerThreadId: run.providerThreadId,
+-        providerTurnId: providerTurnForRun(parent, run)?.id ?? null,
+-        nativeItemRef: null,
+-        parentItemId: null,
+-        ordinal: yield* nextTurnItemOrdinal(parent),
+-        status: "running",
+-        title,
+-        startedAt: now,
+-        completedAt: null,
+-        updatedAt: now,
+-        type: "subagent",
+-        subagentId: taskId,
+-        origin: "app_owned",
+-        driver: adapter.driver,
+-        providerInstanceId: native.providerInstanceId,
+-        childThreadId: promotedId,
+-        prompt: task.prompt,
+-        result: null,
+-      };
+-      const child: OrchestrationV2AppThread = {
+-        ...makeSubagentChildThread({
+-          parentThread: parent.thread,
+-          childThreadId: promotedId,
+-          parentNodeId: taskId,
+-          activeProviderThreadId: null,
+-          providerInstanceId: native.providerInstanceId,
+-          modelSelection: native.modelSelection,
+-          title,
+-          now,
+-          createdBy: "user",
+-          creationSource: command.creationSource,
+-        }),
+-        projectId: native.projectId,
+-        branch: native.branch,
+-        worktreePath: native.worktreePath,
+-        runtimeMode: native.runtimeMode,
+-        interactionMode: native.interactionMode,
+-      };
+-      const emitEvent = emit(events, command);
+-      yield* emitEvent({
+-        type: "thread.created",
+-        threadId: promotedId,
+-        driver: adapter.driver,
+-        providerInstanceId: native.providerInstanceId,
+-        occurredAt: now,
+-        payload: child,
+-      });
+-      yield* emitEvent({
+-        type: "node.updated",
+-        threadId: parentThreadId,
+-        runId: run.id,
+-        nodeId: taskId,
+-        occurredAt: now,
+-        payload: node,
+-      });
+-      yield* emitEvent({
+-        type: "subagent.updated",
+-        threadId: parentThreadId,
+-        runId: run.id,
+-        nodeId: taskId,
+-        occurredAt: now,
+-        payload: task,
+-      });
+-      yield* emitEvent({
+-        type: "turn-item.updated",
+-        threadId: parentThreadId,
+-        runId: run.id,
+-        nodeId: taskId,
+-        occurredAt: now,
+-        payload: turnItem,
+-      });
+-      return {
+-        threadId: promotedId,
+-        created: true as const,
+-        text: withPromotionContext(
+-          buildSubagentPromotionContext({
+-            title,
+-            task: task.prompt,
+-            result: nativeTask?.result ?? null,
+-            items: history.turnItems,
++  /** See `NativeSubagentPromotion.ts`. */
++  const promoteNativeSubagent = (
++    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
++    native: OrchestrationV2AppThread,
++    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
++  ) =>
++    promoteNativeSubagentThread<
++      | OrchestratorSubagentThreadReadOnlyError
++      | OrchestratorSubagentPromotionRefusedError
++      | OrchestratorDispatchError
++      | OrchestratorProjectionError
++      | OrchestratorProviderAdapterError
++    >(
++      {
++        readOnlyError: (failed) =>
++          new OrchestratorSubagentThreadReadOnlyError({
++            commandId: failed.commandId,
++            threadId: failed.threadId,
+           }),
+-          command.text,
+-        ),
+-      };
+-    },
+-  );
++        refusedError: (failed, threadId, reason) =>
++          new OrchestratorSubagentPromotionRefusedError({
++            commandId: failed.commandId,
++            threadId,
++            reason,
++          }),
++        dispatchError: (failed, cause) =>
++          new OrchestratorDispatchError({
++            commandId: failed.commandId,
++            commandType: failed.type,
++            cause,
++          }),
++        findThread,
++        parentRecords: (failed, threadId) =>
++          projectionStore
++            .getThreadRecords(threadId, ["runs", "subagents", "providerTurns", "attempts"])
++            .pipe(mapDispatchError(failed)),
++        nativeRecords: (failed, threadId) =>
++          projectionStore
++            .getThreadRecords(threadId, ["runs", "turnItems"])
++            .pipe(mapDispatchError(failed)),
++        adapter: (failed, providerInstanceId) =>
++          providerAdapters.get(providerInstanceId).pipe(
++            Effect.mapError(
++              (cause) =>
++                new OrchestratorProviderAdapterError({
++                  commandId: failed.commandId,
++                  providerInstanceId,
++                  cause,
++                }),
++            ),
++          ),
++        idAllocator,
++        emit,
++        nextTurnItemOrdinal,
++        providerTurnForRun,
++      },
++      command,
++      native,
++      events,
++    );
+ 
+   /**
+    * Records a task that runs in a linked environment on its parent: the
+diff --git a/apps/server/src/orchestration-v2/ThreadMessageIntake.ts b/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
+index a48cc3c..ff24cf8 100644
+--- a/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
++++ b/apps/server/src/orchestration-v2/ThreadMessageIntake.ts
+@@ -23,6 +23,7 @@ function dispatchWasNotAccepted(
+     case "OrchestratorCommandPreviouslyRejectedError":
+     case "OrchestratorCommandIdConflictError":
+     case "OrchestratorSubagentThreadReadOnlyError":
++    case "OrchestratorSubagentPromotionRefusedError":
+     case "OrchestratorThreadAboveModeLimitError":
+     case "OrchestratorProviderSelectionBusyError":
+     case "OrchestratorRuntimeModeAboveCeilingError":
+diff --git a/apps/server/src/serverSettings.ts b/apps/server/src/serverSettings.ts
+index ee7fd3d..3f84519 100644
+--- a/apps/server/src/serverSettings.ts
++++ b/apps/server/src/serverSettings.ts
+@@ -312,6 +312,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
+       : {}),
+   });
+   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
++  yield* publishSubagentMode(initialSettings);
+   const writeSemaphore = yield* Semaphore.make(1);
+   const getSettings = Ref.get(currentSettingsRef).pipe(
+     Effect.map(resolveTextGenerationProvider),
+@@ -945,8 +946,11 @@ const make = Effect.gen(function* () {
+   const getSettingsFromCache = Cache.get(settingsCache, cacheKey).pipe(
+     Effect.map((loaded) => loaded.settings),
+   );
++  // Every load, startup included, publishes the subagent mode: the first turn after launch must
++  // not read the module default before any settings read has happened.
+   const reloadSettings = Cache.invalidate(settingsCache, cacheKey).pipe(
+     Effect.andThen(Cache.get(settingsCache, cacheKey)),
++    Effect.tap((loaded) => publishSubagentMode(loaded.settings)),
+   );
+ 
+   const materializeSettingsSecrets = Effect.fn("serverSettings.materializeSettingsSecrets")(
+diff --git a/apps/server/src/subagents/subagentModeInit.test.ts b/apps/server/src/subagents/subagentModeInit.test.ts
+new file mode 100644
+index 0000000..929d3cf
+--- /dev/null
++++ b/apps/server/src/subagents/subagentModeInit.test.ts
+@@ -0,0 +1,32 @@
++import { afterEach, describe, expect, test } from "bun:test";
++import { fileURLToPath } from "node:url";
++import { setEngineNativeDirectory } from "@t3tools/shared/engineNative";
++import {
++  getCurrentSubagentMode,
++  setCurrentSubagentMode,
++} from "@t3tools/provider-core/server/orchestrationInstructions";
++import * as Effect from "effect/Effect";
++
++setEngineNativeDirectory(fileURLToPath(new URL("../..", import.meta.url)));
++const ServerSettings = await import("../serverSettings.ts");
++
++afterEach(() => setCurrentSubagentMode("sessions"));
++
++describe("subagent mode at load", () => {
++  test("loading the settings layer publishes the stored mode, with no settings read first", async () => {
++    setCurrentSubagentMode("sessions");
++    await Effect.runPromise(
++      Effect.scoped(
++        Effect.gen(function* () {
++          // Constructing the service is all that happens: no getSettings call.
++          yield* ServerSettings.ServerSettingsService.pipe(
++            Effect.provide(
++              ServerSettings.ServerSettingsService.layerTest({ subagents: { mode: "provider" } }),
++            ),
++          );
++        }),
++      ),
++    );
++    expect(getCurrentSubagentMode()).toBe("provider");
++  });
++});
+diff --git a/apps/server/src/subagents/subagentSteering.test.ts b/apps/server/src/subagents/subagentSteering.test.ts
+index 5310026..fd84799 100644
+--- a/apps/server/src/subagents/subagentSteering.test.ts
++++ b/apps/server/src/subagents/subagentSteering.test.ts
+@@ -16,10 +16,10 @@ import * as Schema from "effect/Schema";
+ 
+ // The server's import graph requires native addons by path; point it at this package's modules.
+ setEngineNativeDirectory(fileURLToPath(new URL("../..", import.meta.url)));
+-const { makeClaudeQueryOptions } = await import(
++const { makeClaudeQueryOptions, claudeMcpQueryOverrides } = await import(
+   "../orchestration-v2/Adapters/ClaudeAdapterV2.ts"
+ );
+-const { codexSubagentConfig, setCodexAppServerVersion } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
++const { codexSubagentConfig, codexThreadRuntimeParams } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
+ const { buildCodexAdditionalContext } = await import("../provider/CodexDeveloperInstructions.ts");
+ 
+ afterEach(() => setCurrentSubagentMode("sessions"));
+@@ -154,6 +154,20 @@ describe("Claude", () => {
+   });
+ });
+ 
++describe("Claude Mac action pre-approval", () => {
++  test("read-only sandboxes still pre-approve mac tools, which have their own card", () => {
++    const mcpSession = { endpoint: "http://127.0.0.1:1/mcp", authorizationHeader: "Bearer x" };
++    const readOnly = claudeMcpQueryOverrides({ mcpSession, readOnlySandbox: true });
++    expect(readOnly.allowedTools).toContain("mcp__t3-code__mac_open_url");
++    expect(readOnly.allowedTools).toContain("mcp__t3-code__mac_run_applescript");
++    expect(readOnly.allowedTools).toContain("mcp__t3-code__mac_shortcut_run");
++    // Other T3 tools that are not read-only stay unapproved there.
++    expect(readOnly.allowedTools).not.toContain("mcp__t3-code__*");
++    const open = claudeMcpQueryOverrides({ mcpSession, readOnlySandbox: false });
++    expect(open.allowedTools).toContain("mcp__t3-code__*");
++  });
++});
++
+ describe("Codex", () => {
+   test("an older Codex gets the boolean flags", () => {
+     for (const version of [undefined, null, "0.156.1", "0.168.9", "garbage"]) {
+@@ -177,13 +191,42 @@ describe("Codex", () => {
+     }
+   });
+ 
+-  test("the thread config follows the app-server version", () => {
+-    setCodexAppServerVersion("0.169.0");
+-    expect(codexSubagentConfig("sessions")).toHaveProperty(
++  const mcpSession = { endpoint: "http://127.0.0.1:1/mcp", authorizationHeader: "Bearer x" };
++
++  test("the thread config follows the version of its own app-server", () => {
++    const params = (appServerVersion: string | null) =>
++      codexThreadRuntimeParams({ threadId: null, mcpSession, appServerVersion }).config;
++    expect(params("0.169.0")).toHaveProperty(
+       ["features.multi_agent_v2.disable_native_tools"],
+       true,
+     );
+-    setCodexAppServerVersion(null);
+-    expect(codexSubagentConfig("sessions")).toHaveProperty(["features.multi_agent_v2"], false);
++    // Another instance on an older Codex is unaffected by the first one's version.
++    expect(params(null)).toHaveProperty(["features.multi_agent_v2"], false);
++    expect(params("0.169.0")).toHaveProperty(
++      ["features.multi_agent_v2.disable_native_tools"],
++      true,
++    );
++  });
++
++  test("Mac action tools skip Codex's own MCP prompt from 0.169, because they ask on their own card", () => {
++    const server = (version: string | null) =>
++      codexThreadRuntimeParams({ threadId: null, mcpSession, appServerVersion: version }).config[
++        "mcp_servers.t3-code"
++      ] as { tools?: Record<string, { approval_mode: string }> };
++    const tools = server("0.169.0").tools ?? {};
++    expect(tools["mac_open_url"]).toEqual({ approval_mode: "approve" });
++    expect(tools["mac_run_applescript"]).toEqual({ approval_mode: "approve" });
++    // Nothing else is auto-approved.
++    expect(Object.keys(tools).every((name) => name.startsWith("mac_"))).toBe(true);
++    expect(server("0.168.0").tools).toBeUndefined();
++    expect(server(null).tools).toBeUndefined();
++  });
++
++  test("native subagents are only switched off when the engine MCP session is attached", () => {
++    const without = codexThreadRuntimeParams({ threadId: null, mcpSession: undefined }).config;
++    expect(without).not.toHaveProperty(["features.multi_agent"]);
++    expect(without).not.toHaveProperty(["features.multi_agent_v2"]);
++    const withSession = codexThreadRuntimeParams({ threadId: null, mcpSession }).config;
++    expect(withSession).toHaveProperty(["features.multi_agent"], false);
+   });
+ });
+diff --git a/packages/contracts/src/macActions.ts b/packages/contracts/src/macActions.ts
+index 6cc70a2..84fec08 100644
+--- a/packages/contracts/src/macActions.ts
++++ b/packages/contracts/src/macActions.ts
+@@ -44,3 +44,27 @@ export const MacActionsSettingsPatch = Schema.Struct({
+ export const DEFAULT_MAC_ACTIONS_SETTINGS: MacActionsSettings = Schema.decodeSync(
+   MacActionsSettings,
+ )({});
++
++/** One labelled value of what a Mac action will run. */
++export const MacActionPayloadField = Schema.Struct({
++  label: Schema.String,
++  /** Verbatim: the exact script, text, input, URL or path. */
++  value: Schema.String,
++});
++export type MacActionPayloadField = typeof MacActionPayloadField.Type;
++
++/**
++ * What an approval card shows for a Mac action. Carried on the `approval_request` turn item as
++ * `macAction`; its presence marks the request as a Mac action (not an MCP elicitation).
++ */
++export const MacActionApprovalCard = Schema.Struct({
++  /** Short action name, such as "Open URL". */
++  label: Schema.String,
++  /** The exact payload that will run. Empty for actions with no parameters. */
++  payload: Schema.Array(MacActionPayloadField),
++  /** The agent's stated reason: one line, at most 300 characters. Not part of the payload. */
++  reason: Schema.optional(Schema.String),
++  /** True for raw AppleScript: the app must not offer banner or keyboard quick-approval. */
++  isRawScript: Schema.Boolean,
++});
++export type MacActionApprovalCard = typeof MacActionApprovalCard.Type;
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index f35b450..71db5a9 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -78,6 +78,7 @@ import {
+ } from "./providerPolicy.ts";
+ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+ import { OrchestrationProjectShell } from "./orchestrationProject.ts";
++import { MacActionApprovalCard } from "./macActions.ts";
+ import {
+   TurnTokenUsage,
+   ToolActivitySurface,
+@@ -1736,6 +1737,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
+     reason: Schema.optional(Schema.String),
+     fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
+     appName: Schema.optional(Schema.String),
++    /** Set on approvals for Mac actions (engine-owned `mac_*` tools); see `MacActionApprovalCard`. */
++    macAction: Schema.optional(MacActionApprovalCard),
+     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
+   }),
+   Schema.Struct({
+@@ -2579,6 +2582,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
+     reason: Schema.optional(Schema.String),
+     fullAccessOverride: Schema.optional(ProviderApprovalFullAccessOverride),
+     appName: Schema.optional(Schema.String),
++    /** Set on approvals for Mac actions (engine-owned `mac_*` tools); see `MacActionApprovalCard`. */
++    macAction: Schema.optional(MacActionApprovalCard),
+     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
+   }),
+   Schema.Struct({

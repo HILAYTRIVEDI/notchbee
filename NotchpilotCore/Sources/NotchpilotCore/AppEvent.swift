@@ -11,6 +11,7 @@ public enum AppEvent: Sendable, Equatable {
     case conversationUnavailable(sessionID: String)
     case selectPanelTab(PanelTab)
     case openThread(String)
+    case openSubagent(OpenSubagent)
     case collapsePanel
     case sessionCompleted(sessionId: String)
     case approvalRequested(ApprovalRequest)

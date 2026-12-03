@@ -1,0 +1,594 @@
+diff --git a/apps/server/src/mcp/toolkits/orchestrator/tools.test.ts b/apps/server/src/mcp/toolkits/orchestrator/tools.test.ts
+new file mode 100644
+index 0000000..7cdd1af
+--- /dev/null
++++ b/apps/server/src/mcp/toolkits/orchestrator/tools.test.ts
+@@ -0,0 +1,33 @@
++import { describe, expect, test } from "bun:test";
++import { fileURLToPath } from "node:url";
++import { setEngineNativeDirectory } from "@t3tools/shared/engineNative";
++import * as Context from "effect/Context";
++import { McpSchema } from "effect/ai";
++
++setEngineNativeDirectory(fileURLToPath(new URL("../../../..", import.meta.url)));
++const { OrchestratorToolkit } = await import("./tools.ts");
++
++describe("orchestrator tools for subagent sessions", () => {
++  const tools = Object.values(OrchestratorToolkit.tools);
++  const enabledWhen = (name: string) =>
++    Context.getOrUndefined(
++      tools.find((tool) => tool.name === name)!.annotations,
++      McpSchema.EnabledWhen,
++    );
++
++  test("delegate_task and the status, cancel and capability tools are declared", () => {
++    const names = tools.map((tool) => tool.name);
++    for (const name of ["delegate_task", "task_status", "task_cancel", "orchestrator_capabilities"])
++      expect(names).toContain(name);
++  });
++
++  test("none of them is gated, so every session and every delegated child sees them", () => {
++    for (const name of ["delegate_task", "task_status", "task_cancel", "orchestrator_capabilities"])
++      expect(enabledWhen(name)).toBeUndefined();
++  });
++
++  test("the delegate_task description tells the agent to name the task", () => {
++    const description = tools.find((tool) => tool.name === "delegate_task")!.description;
++    expect(description).toContain("title");
++  });
++});
+diff --git a/apps/server/src/mcp/toolkits/orchestrator/tools.ts b/apps/server/src/mcp/toolkits/orchestrator/tools.ts
+index ff7b7b3..7f75bfb 100644
+--- a/apps/server/src/mcp/toolkits/orchestrator/tools.ts
++++ b/apps/server/src/mcp/toolkits/orchestrator/tools.ts
+@@ -86,7 +86,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
+ 
+ const DelegateTaskTool = Tool.make("delegate_task", {
+   description:
+-    "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
++    "Start one child agent with only `task`. No parent history. Pass a short `title` (2-5 words, e.g. \"Surat weather\"); it names the child's session. Separate checkout or PR per child: `isolation:'worktree'`. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+   parameters: OrchestratorMcpDelegateTaskInput,
+   success: OrchestratorMcpDelegateTaskResult,
+   failure: OrchestratorMcpFailure,
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+index 9f8b8d6..905a0b6 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -96,6 +96,7 @@ import {
+   defaultInstanceIdForDriver,
+   isCompactionCommandMessage,
+   type ModelSelection,
++  type SubagentMode,
+   type OrchestrationV2ConversationMessage,
+   type OrchestrationV2ExecutionNode,
+   type OrchestrationV2ProviderCapabilities,
+@@ -201,6 +202,9 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
+ import {
+   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
++  CLAUDE_NATIVE_SUBAGENT_TOOLS,
++  getCurrentSubagentMode,
++  subagentSessionInstructions,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
+ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+ import {
+@@ -1419,6 +1423,8 @@ export function makeClaudeQueryOptions(input: {
+   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+   /** The thread's T3 MCP session holds the `device` capability. */
+   readonly deviceToolsAvailable?: boolean;
++  /** The `subagents.mode` setting; `sessions` steers subagents to `delegate_task`. */
++  readonly subagentMode?: SubagentMode;
+   readonly tools?: ClaudeAgentSdkQueryTools;
+   readonly allowedTools?: ReadonlyArray<string>;
+   readonly disallowedTools?: ReadonlyArray<string>;
+@@ -1487,6 +1493,15 @@ export function makeClaudeQueryOptions(input: {
+           env: { ...compactQuerySettings?.env, ENABLE_TOOL_SEARCH: input.toolSearchOverride },
+         } as ClaudeSdkSettings);
+   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
++  const subagentMode = input.subagentMode ?? getCurrentSubagentMode();
++  // Native subagents cannot take messages. They are switched off only where `delegate_task` exists.
++  const subagentSessions = input.mcpServers !== undefined && subagentMode === "sessions";
++  const disallowedTools = [
++    ...(input.disallowedTools ?? []),
++    ...(subagentSessions
++      ? CLAUDE_NATIVE_SUBAGENT_TOOLS.filter((tool) => !input.disallowedTools?.includes(tool))
++      : []),
++  ];
+   const options: ClaudeAgentSdkQueryOptions = {
+     model: compiledSelection.apiModelId,
+     // T3 names threads; a supplied title skips Claude's redundant naming request.
+@@ -1507,7 +1522,7 @@ export function makeClaudeQueryOptions(input: {
+     ...threadIdentity,
+     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
+     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
+-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
++    ...(disallowedTools.length === 0 ? {} : { disallowedTools }),
+     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
+     ...(input.allowDangerouslySkipPermissions === true
+       ? { allowDangerouslySkipPermissions: true }
+@@ -1544,6 +1559,7 @@ export function makeClaudeQueryOptions(input: {
+           (input.mcpServers === undefined
+             ? ""
+             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
++              (subagentSessions ? `\n${subagentSessionInstructions(subagentMode)}\n` : "") +
+               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
+               (deviceInstructions
+                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+index 92354e7..3662f53 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -78,8 +78,10 @@ import type {
+   ProviderTurnId,
+   ProviderInstanceId,
+   RuntimeMode,
++  type SubagentMode,
+   ThreadId,
+ } from "@t3tools/contracts";
++import { getCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
+ import * as CodexClient from "effect-codex-app-server/client";
+ import * as CodexErrors from "effect-codex-app-server/errors";
+ import * as CodexSchema from "effect-codex-app-server/schema";
+@@ -1392,6 +1394,14 @@ export const CODEX_THREAD_CONFIG = {
+   "features.concurrent_reasoning_summaries": true,
+ } as const;
+ 
++/**
++ * In `sessions` mode Codex's own subagent tools (`spawn_agent` and friends) are switched off for
++ * the thread, so parallel work goes through `delegate_task`. Both generations of the flag are
++ * set; a Codex that does not know one ignores it.
++ */
++export const codexSubagentConfig = (mode: SubagentMode): Readonly<Record<string, boolean>> =>
++  mode === "sessions" ? { "features.multi_agent": false, "features.multi_agent_v2": false } : {};
++
+ // T3 waits can block for an hour; keep Codex's MCP timeout above that.
+ const CODEX_T3_MCP_TOOL_TIMEOUT_SEC = 65 * 60;
+ // Holds T3 tools Codex must call directly, never from Code Mode. Calls arrive as
+@@ -1423,6 +1433,7 @@ function codexThreadRuntimeParams(input: {
+     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
+     config: {
+       ...CODEX_THREAD_CONFIG,
++      ...codexSubagentConfig(getCurrentSubagentMode()),
+       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
+       ...(input.threadId === null
+         ? {}
+diff --git a/apps/server/src/provider/CodexDeveloperInstructions.ts b/apps/server/src/provider/CodexDeveloperInstructions.ts
+index cbfd514..1dd6068 100644
+--- a/apps/server/src/provider/CodexDeveloperInstructions.ts
++++ b/apps/server/src/provider/CodexDeveloperInstructions.ts
+@@ -1,3 +1,4 @@
++import type { SubagentMode } from "@t3tools/contracts";
+ import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
+ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+ 
+@@ -5,6 +6,8 @@ import {
+   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+   T3_CODE_ORCHESTRATION_SECTIONS,
++  getCurrentSubagentMode,
++  subagentSessionInstructions,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
+ 
+ /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
+@@ -41,8 +44,10 @@ export interface CodexRuntimeInfo {
+ export function buildCodexAdditionalContext(
+   runtime: CodexRuntimeInfo,
+   toolsAvailable: boolean | T3CodeToolAvailability = true,
++  subagentMode: SubagentMode = getCurrentSubagentMode(),
+ ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+   const tools = toolInstructions(toolsAvailable);
++  const subagents = subagentSessionInstructions(subagentMode);
+   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
+   return {
+     ...Object.fromEntries(
+@@ -55,6 +60,7 @@ export function buildCodexAdditionalContext(
+       kind: "application",
+       value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
+     },
++    ...(subagents ? { t3_code_subagents: { kind: "application" as const, value: subagents } } : {}),
+     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
+   };
+ }
+diff --git a/apps/server/src/serverSettings.ts b/apps/server/src/serverSettings.ts
+index 251becb..ee7fd3d 100644
+--- a/apps/server/src/serverSettings.ts
++++ b/apps/server/src/serverSettings.ts
+@@ -33,6 +33,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+ import * as Exit from "effect/Exit";
+ import * as FileSystem from "effect/FileSystem";
+ import * as Layer from "effect/Layer";
++import { setCurrentSubagentMode } from "@t3tools/provider-core/server/orchestrationInstructions";
+ import * as Option from "effect/Option";
+ import * as Path from "effect/Path";
+ import * as PubSub from "effect/PubSub";
+@@ -287,6 +288,13 @@ export class ServerSettingsService extends Context.Service<
+   ) => layerTest(overrides, managedPolicy);
+ }
+ 
++/**
++ * Adapters outside the server package read `subagents.mode` from here, so every settings read
++ * (the MCP auth path reads it per request) keeps it current.
++ */
++const publishSubagentMode = (settings: ServerSettings) =>
++  Effect.sync(() => setCurrentSubagentMode(settings.subagents.mode));
++
+ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
+   overrides: DeepPartial<ServerSettings> = {},
+   managedPolicy?: ManagedPolicySummary,
+@@ -305,7 +313,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
+   });
+   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
+   const writeSemaphore = yield* Semaphore.make(1);
+-  const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
++  const getSettings = Ref.get(currentSettingsRef).pipe(
++    Effect.map(resolveTextGenerationProvider),
++    Effect.tap(publishSubagentMode),
++  );
+ 
+   const updateTestSettings = (
+     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+@@ -1366,13 +1377,13 @@ const make = Effect.gen(function* () {
+     managedPolicy,
+     start,
+     ready: Deferred.await(startedDeferred),
+-    getSettings: getMaterializedSettings,
++    getSettings: getMaterializedSettings.pipe(Effect.tap(publishSubagentMode)),
+     updateSettings: (patch) =>
+       updateAndPersistSettings(patch, (current) =>
+         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+           Effect.as(applyServerSettingsPatch(current, patch)),
+         ),
+-      ),
++      ).pipe(Effect.tap(publishSubagentMode)),
+     updateProviderInstance: (mutation, patch = {}) =>
+       updateAndPersistSettings(patch, (current) =>
+         Effect.gen(function* () {
+diff --git a/apps/server/src/subagents/subagentSteering.test.ts b/apps/server/src/subagents/subagentSteering.test.ts
+new file mode 100644
+index 0000000..a1b6a12
+--- /dev/null
++++ b/apps/server/src/subagents/subagentSteering.test.ts
+@@ -0,0 +1,165 @@
++import { afterEach, describe, expect, test } from "bun:test";
++import { fileURLToPath } from "node:url";
++import { setEngineNativeDirectory } from "@t3tools/shared/engineNative";
++import { DEFAULT_SERVER_SETTINGS, ServerSettings } from "@t3tools/contracts";
++import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
++import {
++  CLAUDE_NATIVE_SUBAGENT_TOOLS,
++  getCurrentSubagentMode,
++  setCurrentSubagentMode,
++  subagentSessionInstructions,
++  t3AcpPromptWithInstructions,
++  t3OrchestrationPrompt,
++  t3OrchestrationSystemPrompt,
++} from "@t3tools/provider-core/server/orchestrationInstructions";
++import * as Schema from "effect/Schema";
++
++// The server's import graph requires native addons by path; point it at this package's modules.
++setEngineNativeDirectory(fileURLToPath(new URL("../..", import.meta.url)));
++const { makeClaudeQueryOptions } = await import(
++  "../orchestration-v2/Adapters/ClaudeAdapterV2.ts"
++);
++const { codexSubagentConfig } = await import("../orchestration-v2/Adapters/CodexAdapterV2.ts");
++const { buildCodexAdditionalContext } = await import("../provider/CodexDeveloperInstructions.ts");
++
++afterEach(() => setCurrentSubagentMode("sessions"));
++
++const MARKER = "call `delegate_task`, never your own subagent tool";
++
++describe("subagents setting", () => {
++  test("defaults to sessions", () => {
++    expect(DEFAULT_SERVER_SETTINGS.subagents.mode).toBe("sessions");
++  });
++
++  test("a settings file written before this existed decodes to sessions", () => {
++    expect(Schema.decodeSync(ServerSettings)({}).subagents).toEqual({ mode: "sessions" });
++  });
++
++  test("provider mode is kept, and a patch switches it", () => {
++    const patched = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
++      subagents: { mode: "provider" },
++    });
++    expect(patched.subagents.mode).toBe("provider");
++    expect(
++      applyServerSettingsPatch(patched, { subagents: { mode: "sessions" } }).subagents.mode,
++    ).toBe("sessions");
++  });
++});
++
++describe("instruction", () => {
++  test("only sessions mode has one, and it asks for a title", () => {
++    expect(subagentSessionInstructions("sessions")).toContain(MARKER);
++    expect(subagentSessionInstructions("sessions")).toContain("title");
++    expect(subagentSessionInstructions("provider")).toBe("");
++  });
++
++  test("system-prompt and prompt-prefix providers follow the current mode", () => {
++    setCurrentSubagentMode("sessions");
++    expect(t3OrchestrationSystemPrompt(true, false)).toContain(MARKER);
++    setCurrentSubagentMode("provider");
++    expect(getCurrentSubagentMode()).toBe("provider");
++    expect(t3OrchestrationSystemPrompt(true, false)).not.toContain(MARKER);
++  });
++
++  test("a provider without the MCP server gets nothing", () => {
++    expect(t3OrchestrationSystemPrompt(false, false)).toBeUndefined();
++  });
++
++  test("prompt-prefix providers (Cursor) carry it in sessions mode only", () => {
++    const input = {
++      prompt: "hi",
++      hasT3Mcp: true,
++      hasDeviceTools: false,
++      orchestrationDelivered: false,
++      deviceInstructionsDelivered: false,
++    };
++    expect(t3OrchestrationPrompt(input)).toContain(MARKER);
++    setCurrentSubagentMode("provider");
++    expect(t3OrchestrationPrompt(input)).not.toContain(MARKER);
++  });
++
++  test("ACP: only in sessions mode, and a mode change sends the instructions again", () => {
++    const state = { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false } as const;
++    const sessions = t3AcpPromptWithInstructions({
++      prompt: "go",
++      state: { ...state, subagentMode: "sessions" },
++    });
++    const provider = t3AcpPromptWithInstructions({
++      prompt: "go",
++      state: { ...state, subagentMode: "provider" },
++    });
++    expect(sessions).toContain(MARKER);
++    expect(provider).not.toContain(MARKER);
++    const again = t3AcpPromptWithInstructions({
++      prompt: "go",
++      state: { ...state, subagentMode: "provider" },
++      previousState: { ...state, subagentMode: "sessions" },
++    });
++    expect(again).toContain("<t3_code_instructions>");
++    const same = t3AcpPromptWithInstructions({
++      prompt: "go",
++      state: { ...state, subagentMode: "sessions" },
++      previousState: { ...state, subagentMode: "sessions" },
++    });
++    expect(same).toBe("go");
++  });
++
++  test("Codex: its own context entry in sessions mode, none in provider mode", () => {
++    const runtime = { model: "gpt-5" };
++    const sessions = buildCodexAdditionalContext(runtime, true, "sessions");
++    expect(sessions.t3_code_subagents?.value).toContain(MARKER);
++    const provider = buildCodexAdditionalContext(runtime, true, "provider");
++    expect(provider.t3_code_subagents).toBeUndefined();
++  });
++});
++
++const claudeOptions = (extra: Record<string, unknown>) =>
++  makeClaudeQueryOptions({
++    modelSelection: { instanceId: "claude", model: "claude-sonnet-4-5" } as never,
++    nativeThreadId: "00000000-0000-4000-8000-000000000000",
++    resume: false,
++    cwd: null,
++    ...extra,
++  });
++
++const mcpServers = { "t3-code": { type: "http", url: "http://127.0.0.1:1/mcp" } } as never;
++
++describe("Claude", () => {
++  test("sessions mode turns off the native subagent tool and adds the instruction", () => {
++    const options = claudeOptions({ mcpServers, subagentMode: "sessions" });
++    expect(options.disallowedTools).toEqual([...CLAUDE_NATIVE_SUBAGENT_TOOLS]);
++    expect(options.disallowedTools).toContain("Task");
++    expect(options.disallowedTools).toContain("Agent");
++    expect(JSON.stringify(options.systemPrompt)).toContain(MARKER);
++  });
++
++  test("provider mode leaves the tools and prompt as they were", () => {
++    const options = claudeOptions({ mcpServers, subagentMode: "provider" });
++    expect(options.disallowedTools).toBeUndefined();
++    expect(JSON.stringify(options.systemPrompt)).not.toContain(MARKER);
++  });
++
++  test("existing disallowed tools are kept, without duplicates", () => {
++    const options = claudeOptions({
++      mcpServers,
++      subagentMode: "sessions",
++      disallowedTools: ["Bash", "Agent"],
++    });
++    expect(options.disallowedTools).toEqual(["Bash", "Agent", "Task"]);
++  });
++
++  test("with no T3 MCP server there is no delegate_task, so native subagents stay", () => {
++    const options = claudeOptions({ subagentMode: "sessions" });
++    expect(options.disallowedTools).toBeUndefined();
++  });
++});
++
++describe("Codex", () => {
++  test("sessions mode switches off native multi-agent for the thread", () => {
++    expect(codexSubagentConfig("sessions")).toEqual({
++      "features.multi_agent": false,
++      "features.multi_agent_v2": false,
++    });
++    expect(codexSubagentConfig("provider")).toEqual({});
++  });
++});
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index b7aab7a..dab1f3d 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -28,6 +28,7 @@ export * from "./model.ts";
+ export * from "./keybindings.ts";
+ export * from "./server.ts";
+ export * from "./macActions.ts";
++export * from "./subagents.ts";
+ export * from "./settings.ts";
+ export * from "./managedPolicy.ts";
+ export * from "./git.ts";
+diff --git a/packages/contracts/src/settings.ts b/packages/contracts/src/settings.ts
+index 4870a7b..84e0a75 100644
+--- a/packages/contracts/src/settings.ts
++++ b/packages/contracts/src/settings.ts
+@@ -22,6 +22,7 @@ import {
+   TrimmedString,
+ } from "./baseSchemas.ts";
+ import { MacActionsSettings, MacActionsSettingsPatch } from "./macActions.ts";
++import { SubagentsSettings, SubagentsSettingsPatch } from "./subagents.ts";
+ import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
+ import { UsageModelFilter } from "./usage.ts";
+ import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
+@@ -1564,6 +1565,11 @@ export const ServerSettings = Schema.Struct({
+   macActions: MacActionsSettings.pipe(
+     Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(MacActionsSettings)({}))),
+   ),
++
++  /** How agents start parallel or sub agents: as real child sessions, or the provider's own. */
++  subagents: SubagentsSettings.pipe(
++    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(SubagentsSettings)({}))),
++  ),
+ });
+ export type ServerSettings = typeof ServerSettings.Type;
+ 
+@@ -1944,6 +1950,7 @@ export const ServerSettingsPatch = Schema.Struct({
+   ),
+   /** Merges per field; `shortcuts` replaces the whole allowlist. */
+   macActions: Schema.optionalKey(MacActionsSettingsPatch),
++  subagents: Schema.optionalKey(SubagentsSettingsPatch),
+ });
+ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
+ 
+diff --git a/packages/contracts/src/subagents.ts b/packages/contracts/src/subagents.ts
+new file mode 100644
+index 0000000..670c442
+--- /dev/null
++++ b/packages/contracts/src/subagents.ts
+@@ -0,0 +1,22 @@
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++
++/**
++ * How agents start parallel or sub agents. `sessions`: through `delegate_task`, so each one is a
++ * real child session the user can open and message. `provider`: the provider's own subagent tool.
++ */
++export const SubagentMode = Schema.Literals(["sessions", "provider"]);
++export type SubagentMode = typeof SubagentMode.Type;
++
++export const SubagentsSettings = Schema.Struct({
++  mode: SubagentMode.pipe(Schema.withDecodingDefault(Effect.succeed("sessions" as const))),
++});
++export type SubagentsSettings = typeof SubagentsSettings.Type;
++
++export const SubagentsSettingsPatch = Schema.Struct({
++  mode: Schema.optionalKey(SubagentMode),
++});
++
++export const DEFAULT_SUBAGENTS_SETTINGS: SubagentsSettings = Schema.decodeSync(SubagentsSettings)(
++  {},
++);
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index fdac3ed..d0ca432 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -113,6 +113,7 @@ import {
+ } from "./sessionConfig.ts";
+ import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+ import {
++  getCurrentSubagentMode,
+   t3AcpPromptWithInstructions,
+   type T3AcpInstructionState,
+ } from "@t3tools/provider-core/server/orchestrationInstructions";
+@@ -7915,6 +7916,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             interactionMode: turnInput.runtimePolicy.interactionMode,
+             hasT3Mcp: mcpSession !== undefined,
+             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
++            subagentMode: getCurrentSubagentMode(),
+           } satisfies T3AcpInstructionState;
+           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
+           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
+diff --git a/packages/provider-core/src/server/orchestrationInstructions.ts b/packages/provider-core/src/server/orchestrationInstructions.ts
+index b3d09be..e4c5959 100644
+--- a/packages/provider-core/src/server/orchestrationInstructions.ts
++++ b/packages/provider-core/src/server/orchestrationInstructions.ts
+@@ -1,5 +1,34 @@
+ import { productName } from "@t3tools/contracts/engineBrand";
+-import type { ProviderInteractionMode } from "@t3tools/contracts";
++import type { ProviderInteractionMode, SubagentMode } from "@t3tools/contracts";
++
++let currentSubagentMode: SubagentMode = "sessions";
++
++/**
++ * The server's `subagents.mode` setting as last read. Adapters in other packages cannot reach the
++ * settings service, so the server keeps this current wherever it reads the settings.
++ */
++export const setCurrentSubagentMode = (mode: SubagentMode): void => {
++  currentSubagentMode = mode;
++};
++export const getCurrentSubagentMode = (): SubagentMode => currentSubagentMode;
++
++/** Claude Code's native subagent tool, under both names it has shipped with. */
++export const CLAUDE_NATIVE_SUBAGENT_TOOLS: ReadonlyArray<string> = ["Task", "Agent"];
++
++/**
++ * In `sessions` mode every subagent is a `delegate_task` child, so the user can open it and write
++ * to it. This overrides the provider-native guidance in the orchestration section.
++ */
++export const T3_CODE_SUBAGENT_SESSION_INSTRUCTIONS = `## ${productName} subagents
++
++For a subagent, a sub agent, parallel work or "agents", call \`delegate_task\`, never your own subagent tool (Claude \`Agent\`/\`Task\`, Codex \`spawn_agent\`). This overrides the Subagents rule above. Each \`delegate_task\` is a real session the user can open and message.
++- Always pass a short \`title\` naming the work, 2 to 5 words, such as "Surat weather" or "Fix login test". Never "Subagent" or "Task".
++- Start independent children together, then follow their \`next\`. Call \`task_status\` or \`task_cancel\` only as the tool results say.
++- If you are a child, do the work yourself unless your task says to delegate.`;
++
++/** The extra instruction for `mode`, or an empty string when the provider's own subagents are in use. */
++export const subagentSessionInstructions = (mode: SubagentMode): string =>
++  mode === "sessions" ? T3_CODE_SUBAGENT_SESSION_INSTRUCTIONS : "";
+ 
+ // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
+ export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
+@@ -72,6 +101,8 @@ export interface T3AcpInstructionState {
+   readonly interactionMode: ProviderInteractionMode;
+   readonly hasT3Mcp: boolean;
+   readonly hasDeviceTools: boolean;
++  /** The `subagents.mode` the instructions were built for; a change sends them again. */
++  readonly subagentMode?: SubagentMode;
+ }
+ 
+ /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
+@@ -85,7 +116,8 @@ export function t3AcpPromptWithInstructions(input: {
+   if (
+     input.previousState?.interactionMode === input.state.interactionMode &&
+     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
+-    input.previousState.hasDeviceTools === input.state.hasDeviceTools
++    input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
++    input.previousState.subagentMode === input.state.subagentMode
+   ) {
+     return input.prompt;
+   }
+@@ -98,6 +130,9 @@ export function t3AcpPromptWithInstructions(input: {
+           T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
++          ...(subagentSessionInstructions(input.state.subagentMode ?? getCurrentSubagentMode())
++            ? [subagentSessionInstructions(input.state.subagentMode ?? getCurrentSubagentMode())]
++            : []),
+           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+         ]
+       : []),
+@@ -105,10 +140,13 @@ export function t3AcpPromptWithInstructions(input: {
+   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+ }
+ 
+-const orchestrationInstructions = (hasDeviceTools: boolean) =>
+-  hasDeviceTools
+-    ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n`
++const orchestrationInstructions = (hasDeviceTools: boolean) => {
++  const subagents = subagentSessionInstructions(getCurrentSubagentMode());
++  const base = subagents
++    ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${subagents}\n`
+     : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
++  return hasDeviceTools ? `${base}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : base;
++};
+ 
+ function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
+   return `<t3_code_orchestration_instructions>${instructions.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;

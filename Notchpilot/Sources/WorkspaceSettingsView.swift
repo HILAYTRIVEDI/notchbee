@@ -50,7 +50,8 @@ struct WorkspaceSettingsView: View {
         .init(title: Product.name, items: [("General", "gearshape"), ("Appearance", "paintbrush"),
                                            ("Notifications", "bell"), ("Shortcuts", "command")]),
         .init(title: "Agents", items: [("Providers", "cpu"), ("Usage", "gauge.with.dots.needle.50percent"),
-                                       ("Models & defaults", "slider.horizontal.3"), ("Threads", "bubble.left.and.text.bubble.right")]),
+                                       ("Models & defaults", "slider.horizontal.3"), ("Threads", "bubble.left.and.text.bubble.right"),
+                                       ("Actions", "bolt.shield")]),
         .init(title: "Workspace", items: [("Projects", "folder"), ("Git & worktrees", "arrow.triangle.branch"),
                                           ("Dictation", "mic")]),
         .init(title: "System", items: [("Engine & About", "info.circle")])
@@ -153,12 +154,12 @@ struct WorkspaceSettingsView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                if step > 0 { Button("Back") { step -= 1 } }
+                if step > 0 { Button("Back") { step -= 1 }.clickableCursor() }
                 Spacer()
                 Button(step == steps.count - 1 ? "Done" : "Continue") {
                     if step == steps.count - 1 { onboarding = false; finish() } else { step += 1 }
                 }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.defaultAction).clickableCursor()
             }
         }
         .padding(28)
@@ -179,9 +180,9 @@ struct WorkspaceSettingsView: View {
             Button("Allow microphone…") { Task {
                 let allowed = await AVCaptureDevice.requestAccess(for: .audio)
                 message = allowed ? "Microphone access granted." : "Enable microphone access in Privacy & Security."
-            } }
+            } }.clickableCursor()
             Text("Accessibility lets dictation identify the focused field and insert your transcript.")
-            Button("Allow Accessibility…", action: FocusedDictationTarget.requestAccessibility)
+            Button("Allow Accessibility…", action: FocusedDictationTarget.requestAccessibility).clickableCursor()
         default: Text("Open the notch and choose New to start your first session.")
         }
     }
@@ -199,6 +200,7 @@ struct WorkspaceSettingsView: View {
         case "Usage": UsagePage(model: usage, connected: connected)
         case "Models & defaults": ModelsSettingsPage(model: serverModel, projects: state.panelSnapshot.projects)
         case "Threads": ThreadsSettingsPage(model: serverModel)
+        case "Actions": ActionsSettingsPage(model: serverModel)
         case "Git & worktrees": GitSettingsPage(model: serverModel)
         case "Projects": projectsPage
         case "Dictation": dictationPage
@@ -214,7 +216,7 @@ struct WorkspaceSettingsView: View {
                 }
                 ForEach(Array(state.panelSnapshot.projects.enumerated()), id: \.element.id) { index, project in
                     SettingsRow(title: project.name, showsDivider: index < state.panelSnapshot.projects.count - 1) {
-                        Button("Remove…") { remove = project }
+                        Button("Remove…") { remove = project }.clickableCursor()
                     }
                 }
             }
@@ -223,7 +225,7 @@ struct WorkspaceSettingsView: View {
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = false
                 if panel.runModal() == .OK, let url = panel.url { perform { _ = try await $0.addProject(folder: url) } }
-            }
+            }.clickableCursor()
             if !message.isEmpty { Text(message).foregroundStyle(T3.warning).font(.system(size: 12)) }
         }
     }
@@ -243,7 +245,7 @@ struct WorkspaceSettingsView: View {
                                     message = ""
                                 } catch { message = error.localizedDescription }
                             }
-                        }.disabled(downloading)
+                        }.disabled(downloading).clickableCursor()
                     } else {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(T3.success)
                     }
@@ -251,7 +253,7 @@ struct WorkspaceSettingsView: View {
             }
             SettingsSection(title: "Cleanup") {
                 SettingsRow(title: "Clean transcripts in Clean mode", showsDivider: false) {
-                    Toggle("Clean transcripts", isOn: $cleanup).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    Toggle("Clean transcripts", isOn: $cleanup).labelsHidden().toggleStyle(.switch).controlSize(.small).clickableCursor()
                 }
             }
             SettingsSection(title: "Custom words", footer: "Enter one word or phrase per line.") {
@@ -264,7 +266,7 @@ struct WorkspaceSettingsView: View {
     private var enginePage: some View {
         SettingsPage(title: "Engine & About") {
             SettingsSection(title: "Engine", footer: "\(Product.name) runs its own engine and keeps its data separate.") {
-                SettingsRow(title: "Engine logs", showsDivider: false) { Button("Show logs", action: showEngineLogs) }
+                SettingsRow(title: "Engine logs", showsDivider: false) { Button("Show logs", action: showEngineLogs) }.clickableCursor()
             }
             SettingsSection(title: "About") {
                 SettingsRow(title: Product.name, showsDivider: false) {
@@ -277,14 +279,14 @@ struct WorkspaceSettingsView: View {
                    let notice = try? String(contentsOf: url, encoding: .utf8) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Bun 1.4.1 statically links JavaScriptCore/WebKit under the LGPL.")
-                        Link("Corresponding Bun source", destination: URL(string: "https://github.com/oven-sh/bun/tree/4661e494f052c83c80dade1318e5710238340be6")!)
-                        Link("Corresponding JavaScriptCore and WebKit source", destination: URL(string: "https://github.com/oven-sh/WebKit/tree/6119947592b6e1c1faef02a4c2e03174cf05d062")!)
+                        Link("Corresponding Bun source", destination: URL(string: "https://github.com/oven-sh/bun/tree/4661e494f052c83c80dade1318e5710238340be6")!).clickableCursor()
+                        Link("Corresponding JavaScriptCore and WebKit source", destination: URL(string: "https://github.com/oven-sh/WebKit/tree/6119947592b6e1c1faef02a4c2e03174cf05d062")!).clickableCursor()
                         Text("To relink the engine, set NOTCHBEE_BUN_RUNTIME to your rebuilt Bun executable and run scripts/build-engine.sh from the Notchbee source checkout.")
                         Text(notice).textSelection(.enabled)
                     }
                     .font(.caption)
                 }
-            }
+            }.clickableCursor()
         }
     }
 

@@ -233,7 +233,7 @@ struct WorkspaceMenu: View {
                     }
                 }
                 Divider()
-                Button("Reveal in Finder") { model.revealInFinder() }.disabled(!model.folderExists)
+                Button("Reveal in Finder") { model.revealInFinder() }.disabled(!model.folderExists).clickableCursor()
             } label: {
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(T3.muted)
                     .frame(width: 24, height: 26)

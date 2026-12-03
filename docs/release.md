@@ -11,7 +11,7 @@ export NOTCHBEE_NOTARY_PROFILE="notchbee-notary"
 scripts/release.sh
 ```
 
-Without `NOTCHBEE_SIGN_IDENTITY` the script signs ad hoc (hardened runtime, no secure timestamp) and warns. Without `NOTCHBEE_NOTARY_PROFILE` it skips notarization and stapling with a warning. Gatekeeper normally blocks quarantined ad-hoc builds. See the [installation instructions](../README.md#install) for local development copies.
+Without `NOTCHBEE_SIGN_IDENTITY` the script signs ad hoc (hardened runtime, no secure timestamp) and warns. Without `NOTCHBEE_NOTARY_PROFILE` it skips notarization and stapling with a warning. Gatekeeper normally blocks quarantined ad-hoc builds. An ad-hoc signature changes with every build, so macOS asks for Automation permission again after each update; a Developer ID signature keeps the grant. See the [installation instructions](../README.md#install) for local development copies.
 
 Signing order: `Contents/Helpers/notchbee-engine` (identifier `com.hilaytrivedi.Notchbee.engine`, entitlements `allow-jit` and `disable-library-validation` from `Notchpilot/Engine.entitlements`), then the nested frameworks, XPC services and helpers (Sparkle), then the app. All use the hardened runtime.
 

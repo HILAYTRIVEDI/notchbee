@@ -1,5 +1,58 @@
 import { productName } from "@t3tools/contracts/engineBrand";
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import type { ProviderInteractionMode, SubagentMode } from "@t3tools/contracts";
+
+let currentSubagentMode: SubagentMode = "sessions";
+
+/**
+ * The server's `subagents.mode` setting as last read. Adapters in other packages cannot reach the
+ * settings service, so the server keeps this current wherever it reads the settings.
+ */
+export const setCurrentSubagentMode = (mode: SubagentMode): void => {
+  currentSubagentMode = mode;
+};
+export const getCurrentSubagentMode = (): SubagentMode => currentSubagentMode;
+
+let currentMacActionsEnabled = true;
+
+/** The server's `macActions.enabled` setting as last read, kept current like the subagent mode. */
+export const setCurrentMacActionsEnabled = (enabled: boolean): void => {
+  currentMacActionsEnabled = enabled;
+};
+export const getCurrentMacActionsEnabled = (): boolean => currentMacActionsEnabled;
+
+/** Claude Code's native subagent tool, under both names it has shipped with. */
+export const CLAUDE_NATIVE_SUBAGENT_TOOLS: ReadonlyArray<string> = ["Task", "Agent"];
+
+/**
+ * In `sessions` mode every subagent is a `delegate_task` child, so the user can open it and write
+ * to it. This overrides the provider-native guidance in the orchestration section.
+ */
+export const T3_CODE_SUBAGENT_SESSION_INSTRUCTIONS = `## ${productName} subagents
+
+For a subagent, a sub agent, parallel work or "agents", call \`delegate_task\`, never your own subagent tool (Claude \`Agent\`/\`Task\`, Codex \`spawn_agent\`). This overrides the Subagents rule above. Each \`delegate_task\` is a real session the user can open and message.
+- Always pass a short \`title\` naming the work, 2 to 5 words, such as "Surat weather" or "Fix login test". Never "Subagent" or "Task".
+- Start independent children together, then follow their \`next\`. Call \`task_status\` or \`task_cancel\` only as the tool results say.
+- If you are a child, do the work yourself unless your task says to delegate.`;
+
+/** The extra instruction for `mode`, or an empty string when the provider's own subagents are in use. */
+export const subagentSessionInstructions = (mode: SubagentMode): string =>
+  mode === "sessions" ? T3_CODE_SUBAGENT_SESSION_INSTRUCTIONS : "";
+
+/**
+ * Tells agents the approval-gated `mac_*` tools exist, so they use them instead of calling a task
+ * impossible. Sent only when Mac actions are enabled and the engine MCP session is attached.
+ */
+export const T3_CODE_MAC_ACTIONS_INSTRUCTIONS = `## ${productName} Mac actions
+
+The \`mac_*\` tools act on the user's Mac. Each call shows the user an approval card. Use them instead of saying something is impossible, and always pass a short \`reason\`.
+- Email: \`mac_open_url\` with a Gmail compose link, \`https://mail.google.com/mail/?view=cm&fs=1&su=<subject>&body=<body>\` (URL-encoded), for Gmail users, or \`mailto:<address>?subject=...&body=...\` for the default mail app. Only subject and body survive in a mailto. Never put secrets, credentials, tokens or private file contents in a URL. For email, only use a Gmail compose link or mailto.
+- Keep the body reasonably short, since very long URLs can fail. For long text, also put it on the clipboard with \`mac_clipboard_set\` and say so.
+- Also: open a site or doc (\`mac_open_url\`), open an app (\`mac_open_app\`), reveal a file you made in Finder (\`mac_reveal_in_finder\`), set the clipboard for the user to paste, notify when a long task finishes (\`mac_notify\`).
+- They cannot read mail, calendars or web pages, or click inside apps.`;
+
+/** The Mac actions instruction when they are enabled, or an empty string. */
+export const macActionsInstructions = (enabled: boolean): string =>
+  enabled ? T3_CODE_MAC_ACTIONS_INSTRUCTIONS : "";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -72,6 +125,10 @@ export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
+  /** The `subagents.mode` the instructions were built for; a change sends them again. */
+  readonly subagentMode?: SubagentMode;
+  /** Whether Mac actions were enabled when the instructions were built; a change sends them again. */
+  readonly macActionsEnabled?: boolean;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -85,7 +142,9 @@ export function t3AcpPromptWithInstructions(input: {
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
-    input.previousState.hasDeviceTools === input.state.hasDeviceTools
+    input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
+    input.previousState.subagentMode === input.state.subagentMode &&
+    input.previousState.macActionsEnabled === input.state.macActionsEnabled
   ) {
     return input.prompt;
   }
@@ -98,6 +157,12 @@ export function t3AcpPromptWithInstructions(input: {
           T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          ...(subagentSessionInstructions(input.state.subagentMode ?? getCurrentSubagentMode())
+            ? [subagentSessionInstructions(input.state.subagentMode ?? getCurrentSubagentMode())]
+            : []),
+          ...(macActionsInstructions(input.state.macActionsEnabled ?? getCurrentMacActionsEnabled())
+            ? [T3_CODE_MAC_ACTIONS_INSTRUCTIONS]
+            : []),
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
@@ -105,10 +170,15 @@ export function t3AcpPromptWithInstructions(input: {
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean) =>
-  hasDeviceTools
-    ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n`
+const orchestrationInstructions = (hasDeviceTools: boolean) => {
+  const subagents = subagentSessionInstructions(getCurrentSubagentMode());
+  const mac = macActionsInstructions(getCurrentMacActionsEnabled());
+  const withSubagents = subagents
+    ? `${T3_CODE_ORCHESTRATION_INSTRUCTIONS}\n${subagents}\n`
     : T3_CODE_ORCHESTRATION_INSTRUCTIONS;
+  const base = mac ? `${withSubagents}\n${mac}\n` : withSubagents;
+  return hasDeviceTools ? `${base}\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : base;
+};
 
 function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
   return `<t3_code_orchestration_instructions>${instructions.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;

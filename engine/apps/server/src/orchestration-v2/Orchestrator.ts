@@ -192,6 +192,7 @@ import {
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
+import { promoteNativeSubagent as promoteNativeSubagentThread } from "./NativeSubagentPromotion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -274,6 +275,16 @@ export class OrchestratorSubagentThreadReadOnlyError extends Schema.TaggedError<
 ) {
   override get message(): string {
     return "This subagent is run by its provider and cannot take messages. Message the parent thread instead.";
+  }
+}
+
+/** A message to a provider-native subagent that cannot be promoted. `reason` is meant for the user. */
+export class OrchestratorSubagentPromotionRefusedError extends Schema.TaggedError<OrchestratorSubagentPromotionRefusedError>()(
+  "OrchestratorSubagentPromotionRefusedError",
+  { commandId: CommandId, threadId: ThreadId, reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
   }
 }
 
@@ -364,6 +375,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandIdConflictError,
   OrchestratorSubagentThreadReadOnlyError,
+  OrchestratorSubagentPromotionRefusedError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
@@ -8729,6 +8741,67 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  /** See `NativeSubagentPromotion.ts`. */
+  const promoteNativeSubagent = (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    native: OrchestrationV2AppThread,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) =>
+    promoteNativeSubagentThread<
+      | OrchestratorSubagentThreadReadOnlyError
+      | OrchestratorSubagentPromotionRefusedError
+      | OrchestratorDispatchError
+      | OrchestratorProjectionError
+      | OrchestratorProviderAdapterError
+    >(
+      {
+        readOnlyError: (failed) =>
+          new OrchestratorSubagentThreadReadOnlyError({
+            commandId: failed.commandId,
+            threadId: failed.threadId,
+          }),
+        refusedError: (failed, threadId, reason) =>
+          new OrchestratorSubagentPromotionRefusedError({
+            commandId: failed.commandId,
+            threadId,
+            reason,
+          }),
+        dispatchError: (failed, cause) =>
+          new OrchestratorDispatchError({
+            commandId: failed.commandId,
+            commandType: failed.type,
+            cause,
+          }),
+        findThread,
+        parentRecords: (failed, threadId) =>
+          projectionStore
+            .getThreadRecords(threadId, ["runs", "subagents", "providerTurns", "attempts"])
+            .pipe(mapDispatchError(failed)),
+        nativeRecords: (failed, threadId) =>
+          projectionStore
+            .getThreadRecords(threadId, ["runs", "turnItems"])
+            .pipe(mapDispatchError(failed)),
+        adapter: (failed, providerInstanceId) =>
+          providerAdapters.get(providerInstanceId).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProviderAdapterError({
+                  commandId: failed.commandId,
+                  providerInstanceId,
+                  cause,
+                }),
+            ),
+          ),
+        idAllocator,
+        emit,
+        nextTurnItemOrdinal,
+        providerTurnForRun,
+      },
+      command,
+      native,
+      events,
+    );
+
   /**
    * Records a task that runs in a linked environment on its parent: the
    * task, its node and its turn item, as a local delegation does, but no child
@@ -13735,17 +13808,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
             ),
           );
-        if (isProviderNativeSubagentThread(thread)) {
-          return yield* new OrchestratorSubagentThreadReadOnlyError({
-            commandId: command.commandId,
-            threadId: command.threadId,
-          });
-        }
+        // The message goes to the promoted app-owned twin instead of the native thread.
+        const promotion = isProviderNativeSubagentThread(thread)
+          ? yield* promoteNativeSubagent(command, thread, events)
+          : undefined;
         const guestSend =
           command.guestMessageId === undefined
             ? undefined
             : yield* emitGuestMessageSent(command, command.guestMessageId, thread, events);
-        const dispatched =
+        const guestHandled =
           guestSend === undefined
             ? withoutGuestAttribution(command)
             : {
@@ -13753,8 +13824,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 text: guestSend.text,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
+        const dispatched =
+          promotion === undefined
+            ? guestHandled
+            : { ...guestHandled, threadId: promotion.threadId, text: promotion.text };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
-        yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+        // A fresh twin's first run is its task's own run, so there is no follow-up to record.
+        if (promotion?.created !== true) {
+          yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+        }
         break;
       }
       case "notification.delivery.accept":

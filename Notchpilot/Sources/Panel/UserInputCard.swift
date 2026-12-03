@@ -38,7 +38,10 @@ struct UserInputCard: View {
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(T3.warning)
                 Text("Needs input").font(.system(size: T3.small + 0.5, weight: .semibold))
                 Spacer(minLength: 4)
-                if showsSession {
+                if let subagent = request.subagentName {
+                    Text(verbatim: showsSession ? "\(request.sessionName) · Subagent \(subagent)" : "Subagent · \(subagent)").font(.system(size: T3.caption)).foregroundStyle(T3.muted)
+                        .lineLimit(1)
+                } else if showsSession {
                     Text(verbatim: request.sessionName).font(.system(size: T3.caption)).foregroundStyle(T3.muted)
                         .lineLimit(1)
                 }

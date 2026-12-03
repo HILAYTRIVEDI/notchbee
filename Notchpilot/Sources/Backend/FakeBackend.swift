@@ -160,7 +160,7 @@ final class FakeBackend: AgentBackend {
         if visibleDetails.contains(sessionID) { emit(.conversationEntry(sessionID: sessionID, entry: entry)) }
     }
 
-    func approve(requestId: String, threadId: String) async throws {
+    func approve(requestId: String, threadId: String, reviewedInCard: Bool) async throws {
         try resolve(requestId: requestId, threadId: threadId, decision: .accepted)
     }
 

@@ -54,8 +54,8 @@ final class NotchPresentation {
 
     /// Sessions that are waiting on the user: an approval, or any other pending request.
     private static func waitingIDs(in state: StateSnapshot) -> Set<String> {
-        Set(state.pendingApprovals.map(\.threadId))
-            .union(state.pendingUserInputs.map(\.threadId))
+        Set(state.pendingApprovals.map(\.sessionThreadId))
+            .union(state.pendingUserInputs.map(\.sessionThreadId))
             .union(state.sessions.lazy.filter { !$0.isArchived && $0.pendingRuntimeRequest != nil }.map(\.id))
     }
 
@@ -94,7 +94,7 @@ final class NotchPresentation {
     }
 
     static func relevantSessions(in state: StateSnapshot) -> [SessionSummary] {
-        let approvals = Set(state.pendingApprovals.map(\.threadId)).union(state.pendingUserInputs.map(\.threadId))
+        let approvals = Set(state.pendingApprovals.map(\.sessionThreadId)).union(state.pendingUserInputs.map(\.sessionThreadId))
         func priority(_ session: SessionSummary) -> Int {
             if approvals.contains(session.id) || session.pendingRuntimeRequest?.isApproval == true ||
                 session.pendingRuntimeRequest?.isUserInput == true { return 3 }
@@ -120,13 +120,13 @@ final class NotchPresentation {
             return
         case .approvalRequested(let request):
             guard !previous.pendingApprovals.contains(where: { $0.id == request.id }) else { return }
-            let session = current.sessions.first { $0.id == request.threadId }
-            enqueue(.init(kind: .approval, sessionID: request.threadId, title: request.sessionName,
+            let session = current.sessions.first { $0.id == request.sessionThreadId }
+            enqueue(.init(kind: .approval, sessionID: request.sessionThreadId, title: request.sessionName,
                           provider: session?.providerInstanceId), current: current)
         case .userInputRequested(let request):
             guard !previous.pendingUserInputs.contains(where: { $0.id == request.id }) else { return }
-            let session = current.sessions.first { $0.id == request.threadId }
-            enqueue(.init(kind: .input, sessionID: request.threadId, title: request.sessionName,
+            let session = current.sessions.first { $0.id == request.sessionThreadId }
+            enqueue(.init(kind: .input, sessionID: request.sessionThreadId, title: request.sessionName,
                           provider: session?.providerInstanceId), current: current)
         case .sessionUpdated(let session):
             guard let old = previous.sessions.first(where: { $0.id == session.id }), old.status != session.status else { return }
@@ -247,7 +247,7 @@ struct NotchAppearancePicker: View {
         Picker("Notch style", selection: $appearance) {
             ForEach(NotchAppearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .pickerStyle(.segmented).clickableCursor()
     }
 }
 
