@@ -11,7 +11,7 @@ Start sessions, follow progress, approve tool calls and talk to your agents with
 [![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-111111.svg)](#requirements)
 [![No telemetry](https://img.shields.io/badge/telemetry-none-22c55e.svg)](PRIVACY.md)
 
-[Download](https://github.com/HILAYTRIVEDI/notchbee/releases/latest/download/Notchbee.dmg) · [Website](https://notchbee.vercel.app) · [Features](#features) · [Privacy](#privacy) · [Build from source](#build-from-source) · [Contributing](CONTRIBUTING.md)
+[Download](https://github.com/HILAYTRIVEDI/notchbee/releases/latest/download/Notchbee.dmg) · [Website](https://notchbee.vercel.app) · [What's new](#whats-new-in-12) · [Features](#features) · [Privacy](#privacy) · [Build from source](#build-from-source) · [Contributing](CONTRIBUTING.md)
 
 <a href="https://www.producthunt.com/products/notchbee?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-notchbee" target="_blank" rel="noopener noreferrer"><img alt="Notchbee - Run and approve your coding agents from your MacBook notch | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1335018&amp;theme=light&amp;t=1796099956443"></a>
 
@@ -25,9 +25,17 @@ Start sessions, follow progress, approve tool calls and talk to your agents with
 
 ## Why Notchbee
 
-Coding agents work for minutes at a time, and checking on them means switching windows over and over. Notchbee puts them in the one place on your screen that's always visible and never in the way. Hover over the notch to see what every agent is doing, answer an approval, or start the next task, then move the pointer away and carry on.
+Coding agents work for minutes at a time, and checking on them means switching windows over and over. Notchbee puts them in the one place on your screen that's always visible and never in the way. Hover over the notch to see what every agent is doing, answer an approval, or start the next task. The notch stays open while you work in it, and a click outside, the chevron or <kbd>Esc</kbd> tucks it away.
 
 It runs a bundled local engine, works with the agents you already use, and sends **no telemetry of any kind**.
+
+## What's new in 1.2
+
+- **Agents can act on your Mac, with your say-so.** Open apps and links, draft an email in Gmail or Mail, read or set the clipboard, reveal files in Finder, control Music or Spotify, show a notification, or run a Shortcut you've allowed. The approval card shows exactly what will run, and nothing happens until you approve it.
+- **Parallel agents you can talk to.** When an agent splits work across helpers, each helper is its own session with a live status chip in the notch. Open any of them and send a follow-up, even after it has finished.
+- **A calmer notch.** It stays open until you click outside it, press the chevron or press <kbd>Esc</kbd>, and a click anywhere on a session row opens it.
+
+See the [full release notes](docs/release-notes/1.2.0.md) and the [changelog](CHANGELOG.md).
 
 ## Screenshots
 
@@ -49,19 +57,21 @@ Screenshots use the app's built-in demo data.
 ### Sessions at a glance
 - **Live status in the notch.** See which agents are running, which are waiting for you, and which have finished.
 - **Full threads.** Streaming replies, folded work logs (commands run, files read and edited), plans, to-dos and diffs.
+- **Parallel agents.** Helpers an agent starts show up as their own sessions, in a collapsible agents strip inside the thread and behind an "N agents" control in the session list. Open any one and message it directly.
+- **System notifications** when an agent finishes or needs you, even while another app is in full screen.
 - **A clear "thinking" state**, so you always know when the model is working.
 
 ### Start work from anywhere
 - **New session** in a quick scratch space or any project, with provider, model and permission mode chosen up front.
 - **Open folder…** turns any folder on your Mac into a project in one step.
 - **Switch models mid-thread**, and use the provider's `/` commands and skills straight from the composer.
+- **Attachments.** Drop files and screenshots into the composer, or paste them, to give an agent context.
 
 ### Stay in control
 - **Approvals in the notch.** Review each tool request and accept it with <kbd>⌘</kbd> <kbd>↵</kbd> once you've had time to read it.
 - **Workspace actions.** Check the branch, switch branches, commit, open a pull request, or open the project in your editor.
-- **Usage page.** Provider quotas and spend, read from your own machine.
-- **Mac actions.** Agents can ask to open apps and links, use the clipboard, or run your Shortcuts. Each one waits for your approval in the notch, and you choose which are available in **Settings → Actions**.
-- **Subagents as sessions.** Helpers an agent starts are sessions you can open and message.
+- **Usage at a glance.** Provider quotas and spend in compact pills and on the Usage page, read from your own machine.
+- **Mac actions.** Agents can ask to open apps and links, draft emails, use the clipboard, reveal files in Finder, control media or run your Shortcuts. Every action waits for your approval in the notch; there is no "always allow". Choose which actions and Shortcuts are available in **Settings → Actions**. Raw AppleScript is off by default, and when it's on you must read a script to the end before you can approve it.
 
 ### Voice, on your Mac
 - **On-device dictation** using Core ML speech models, with Apple Speech as a fallback.
@@ -87,6 +97,7 @@ Notchbee is built on one rule: **your work stays yours.**
 
 - **No telemetry, analytics or crash reporting.** The upstream engine's analytics were removed, and a build-time check stops them from coming back.
 - **Local by default.** Chat history, usage summaries and logs are stored only on your Mac.
+- **Nothing touches your Mac without asking.** Every Mac action needs your approval, each time.
 - **Speech stays on-device.** Dictation models run locally.
 - **No bundled proprietary code.** The Claude and Cursor SDKs are downloaded from npm only after you review the vendor's terms, then verified against pinned SHA-512 hashes and installed without running scripts.
 
