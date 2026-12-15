@@ -2,7 +2,7 @@
 
 Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 1.3.0 — 2026-12-15
 
 ### Added
 
@@ -11,6 +11,7 @@ Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semve
 - Session tags. Make your own tags, each with a colour, and give a session one from its right-click menu, its thread menu, or the New session screen. The sessions list groups sessions under collapsible tag headers, each showing a count and whether anything inside needs you. Untagged sessions come last. Chips beside the search filter the list to one tag, and so does typing `#name` in the search. A header's menu can resolve or archive every session under it. The collapsed notch names the tag, for example "Client A · Claude needs approval".
 - **Settings → Tags**: create, rename, recolour, reorder and delete tags. Deleting a tag leaves its sessions untagged. Tags are saved on your Mac in `session-tags.json`.
 - A `notchbee` command-line tool inside the app, with `setup`, `status`, `notify`, `ask` and `mcp`. The MCP server gives any agent `notch_status`, `notch_notify` and `notch_ask`.
+- Website: docs pages at [notchbee.vercel.app/docs](https://notchbee.vercel.app/docs) and a new launch video.
 
 ### Security
 
