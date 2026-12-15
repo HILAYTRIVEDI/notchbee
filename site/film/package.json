@@ -13,7 +13,7 @@
   "dependencies": {
     "@react-three/fiber": "9.8.2",
     "@react-three/postprocessing": "3.2.2",
-    "@remotion/cli": "4.0.548",
+    "@remotion/cli": "4.0.550",
     "@remotion/google-fonts": "4.0.548",
     "@remotion/media-utils": "4.0.548",
     "@remotion/three": "4.0.548",
