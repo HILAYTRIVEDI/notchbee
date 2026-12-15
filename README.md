@@ -11,13 +11,13 @@ Start sessions, follow progress, approve tool calls and talk to your agents with
 [![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-111111.svg)](#requirements)
 [![No telemetry](https://img.shields.io/badge/telemetry-none-22c55e.svg)](PRIVACY.md)
 
-[Download](https://github.com/HILAYTRIVEDI/notchbee/releases/latest/download/Notchbee.dmg) · [Website](https://notchbee.vercel.app) · [What's new](#whats-new-in-12) · [Features](#features) · [Privacy](#privacy) · [Build from source](#build-from-source) · [Contributing](CONTRIBUTING.md)
+[Download](https://github.com/HILAYTRIVEDI/notchbee/releases/latest/download/Notchbee.dmg) · [Website](https://notchbee.vercel.app) · [What's new](#whats-new-in-13) · [Docs](https://notchbee.vercel.app/docs) · [Features](#features) · [Privacy](#privacy) · [Build from source](#build-from-source) · [Contributing](CONTRIBUTING.md)
 
 <a href="https://www.producthunt.com/products/notchbee?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-notchbee" target="_blank" rel="noopener noreferrer"><img alt="Notchbee - Run and approve your coding agents from your MacBook notch | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1335018&amp;theme=light&amp;t=1796099956443"></a>
 
-<a href="https://notchbee.vercel.app"><img src="docs/images/hero.jpg" alt="Notchbee: your coding agents, living in the notch. Watch the 21-second video on notchbee.vercel.app." width="880"></a>
+<a href="https://notchbee.vercel.app"><img src="docs/images/hero.jpg" alt="Notchbee: your coding agents, living in the notch. Watch the 36-second 1.3 launch video on notchbee.vercel.app." width="880"></a>
 
-<sub>▶ Watch the 21-second video on <a href="https://notchbee.vercel.app">notchbee.vercel.app</a></sub>
+<sub>▶ Watch the 36-second launch video on <a href="https://notchbee.vercel.app">notchbee.vercel.app</a> · Read the <a href="https://notchbee.vercel.app/docs">docs</a></sub>
 
 </div>
 
@@ -29,13 +29,14 @@ Coding agents work for minutes at a time, and checking on them means switching w
 
 It runs a bundled local engine, works with the agents you already use, and sends **no telemetry of any kind**.
 
-## What's new in 1.2
+## What's new in 1.3
 
-- **Agents can act on your Mac, with your say-so.** Open apps and links, draft an email in Gmail or Mail, read or set the clipboard, reveal files in Finder, control Music or Spotify, show a notification, or run a Shortcut you've allowed. The approval card shows exactly what will run, and nothing happens until you approve it.
-- **Parallel agents you can talk to.** When an agent splits work across helpers, each helper is its own session with a live status chip in the notch. Open any of them and send a follow-up, even after it has finished.
-- **A calmer notch.** It stays open until you click outside it, press the chevron or press <kbd>Esc</kbd>, and a click anywhere on a session row opens it.
+- **Your terminal agents, in the notch.** Claude Code and Codex sessions you start in a terminal or an IDE show up beside Notchbee's own. Follow their prompts and tool calls, and approve or decline their permission requests from the notch. If Notchbee isn't running, or you don't answer, the agent asks in its own window as before. Connect them in **Settings → Outside agents**.
+- **Agents can ask you, not just tell you.** Add Notchbee's MCP server to Claude Code, Codex or any MCP client, and an agent gets three tools: `notch_status` posts a progress line, `notch_notify` sends a Mac notification, and `notch_ask` asks you a question in the notch and waits for your answer.
+- **Group sessions with your own tags.** Make tags such as "Client A" or "Side project", give each a colour, and the sessions list groups itself under them, showing what needs you first. Filter by a tag's chip or `#name`, and resolve or archive a whole group at once.
+- **A `notchbee` command** for scripts: `notchbee status`, `notchbee notify` and `notchbee ask` from any shell.
 
-See the [full release notes](docs/release-notes/1.2.0.md) and the [changelog](CHANGELOG.md).
+See the [full release notes](docs/release-notes/1.3.0.md), the [changelog](CHANGELOG.md) and the [docs](https://notchbee.vercel.app/docs).
 
 ## Screenshots
 
@@ -58,6 +59,7 @@ Screenshots use the app's built-in demo data.
 - **Live status in the notch.** See which agents are running, which are waiting for you, and which have finished.
 - **Full threads.** Streaming replies, folded work logs (commands run, files read and edited), plans, to-dos and diffs.
 - **Parallel agents.** Helpers an agent starts show up as their own sessions, in a collapsible agents strip inside the thread and behind an "N agents" control in the session list. Open any one and message it directly.
+- **Tags.** Group sessions under your own tags, such as "Client A" or "Side project". The list shows a collapsible section per tag, chips filter it to one tag, and the notch says which tag needs you. Manage tags in **Settings → Tags**.
 - **System notifications** when an agent finishes or needs you, even while another app is in full screen.
 - **A clear "thinking" state**, so you always know when the model is working.
 
@@ -90,6 +92,10 @@ Screenshots use the app's built-in demo data.
 | **Grok, Antigravity, Kiro, Pi, Muse, fx** | Their CLIs, through the Agent Client Protocol |
 
 You bring your own accounts and subscriptions. Notchbee never sees your provider credentials beyond what each agent's own tooling needs on your Mac.
+
+### Agents you run yourself
+
+Claude Code and Codex sessions that you start in a terminal or an IDE can show up in the notch too. You can follow what they do and answer their permission requests from the notch. They can also post status lines, send notifications and ask you questions through a small MCP server. Turn this on in **Settings → Outside agents**. See the docs for [terminal agents](https://notchbee.vercel.app/docs/outside-agents), [notch tools](https://notchbee.vercel.app/docs/mcp) and the [command line](https://notchbee.vercel.app/docs/cli), or the [protocol notes](docs/outside-agents.md).
 
 ## Privacy
 

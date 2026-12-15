@@ -33,6 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var eventTask: Task<Void, Never>?
     private lazy var eventBatcher = AppEventBatcher { [weak self] event in self?.receive(event) }
     private var completionTask: Task<Void, Never>?
+    private lazy var externalAgents = ExternalAgentHub(
+        emit: { [weak self] event in self?.receive(event) },
+        notify: { [weak self] title, body, session in
+            self?.notifications.deliverAgentNotice(title: title, body: body, sessionID: session)
+        }
+    )
     private lazy var notifications = SystemNotifications(state: appState, panel: notchController) { [weak self] id in
         guard let self else { return }
         voice.cancel()
@@ -85,6 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         notchController.openUsageSettings = { [weak self] in self?.openSettings(section: "Usage") }
         notchController.retryConnection = { [weak self] in self?.retryConnection() }
         notchController.showEngineLogs = { [weak self] in self?.showEngineLogs() }
+        notchController.externalAgents = externalAgents
+        externalAgents.startIfEnabled()
         voice.registerShortcut { [weak self] in self?.showNotch() }
         #if DEBUG
         let savedMode = Mode(rawValue: UserDefaults.standard.string(forKey: "backendMode") ?? "") ?? .live
@@ -159,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        externalAgents.stop()
         stopBackend()
         notchController.hide()
     }
@@ -309,7 +318,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 speech: parakeet, onboarding: !UserDefaults.standard.bool(forKey: "onboardingCompleted"),
                 finish: { UserDefaults.standard.set(true, forKey: "onboardingCompleted") },
                 showEngineLogs: { [weak self] in self?.showEngineLogs() },
-                usage: usage, initialSection: section,
+                usage: usage, initialSection: section, externalAgents: externalAgents,
+                tags: notchController.tags,
                 sendTestNotification: { [weak self] in await self?.notifications.sendTestApproval() ?? .failed }
             ))
             settingsWindow = window

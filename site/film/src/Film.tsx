@@ -6,6 +6,7 @@ import { ThreeCanvas } from "@remotion/three";
 import * as THREE from "three";
 import { EndCard } from "./EndCard";
 import { Scene } from "./Scene";
+import type { Key } from "./three/cameraPath";
 import { DURATION, FPS, HEIGHT, PALETTE, WIDTH, type FilmProps } from "./config";
 
 const SCREEN = staticFile("screen.mp4");
@@ -13,7 +14,8 @@ const MUSIC = staticFile("music.mp3");
 const END_CARD_START = 27.4 * FPS;
 
 /** The screen texture: this frame of screen.mp4, decoded off-thread by Remotion, then a Three render once it is in. */
-const Display = ({ dof }: FilmProps) => {
+/** `src` and `keys` let other films reuse the laptop with their own screen video and camera moves. */
+export const Display = ({ dof, src = SCREEN, keys }: FilmProps & { src?: string; keys?: Key[] }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const advance = useThree((s) => s.advance);
@@ -32,16 +34,16 @@ const Display = ({ dof }: FilmProps) => {
   }, []);
   useLayoutEffect(() => {
     const hold = delayRender(`screen frame ${frame}`, { retries: 3, timeoutInMilliseconds: 60000 });
-    const src = NoReactInternals.getOffthreadVideoSource({
+    const frameURL = NoReactInternals.getOffthreadVideoSource({
       currentTime: frame / fps,
-      src: SCREEN,
+      src,
       transparent: false,
       toneMapped: false,
     });
     const img = new Image();
     img.crossOrigin = "anonymous";
     let live = true;
-    img.src = src;
+    img.src = frameURL;
     img
       .decode()
       .then(() => {
@@ -56,8 +58,8 @@ const Display = ({ dof }: FilmProps) => {
     return () => {
       live = false;
     };
-  }, [frame, fps, texture, advance, delayRender, continueRender]);
-  return <Scene screen={texture} dof={dof} />;
+  }, [frame, fps, src, texture, advance, delayRender, continueRender]);
+  return <Scene screen={texture} dof={dof} keys={keys} />;
 };
 
 export const Film = ({ hasMusic, dof }: FilmProps) => {

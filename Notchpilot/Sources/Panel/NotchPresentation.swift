@@ -12,6 +12,8 @@ final class NotchPresentation {
         let title: String
         let provider: String?
         var count = 1
+        /// The session's tag, named first so you know which group needs you.
+        var tag: String?
 
         var symbol: String {
             switch kind {
@@ -31,6 +33,11 @@ final class NotchPresentation {
         }
 
         var text: String {
+            guard let tag else { return plainText }
+            return "\(tag) · \(plainText)"
+        }
+
+        private var plainText: String {
             let name = provider.map { ProviderBrand.label(instanceID: $0) } ?? Product.name
             switch kind {
             case .approval: return provider == nil ? "\(title) needs approval" : "\(name) needs approval"
@@ -42,6 +49,8 @@ final class NotchPresentation {
     }
 
     private(set) var notice: Notice?
+    /// The tag name for a session id. Set by the panel controller.
+    @ObservationIgnored var tagName: (String) -> String? = { _ in nil }
     private(set) var previewLine: String?
     /// True for a few seconds after a session finishes, so the collapsed notch can show a check.
     private(set) var finishedFlash = false
@@ -185,7 +194,9 @@ final class NotchPresentation {
               sessionID: session.id, title: session.title, provider: session.providerInstanceId)
     }
 
-    private func enqueue(_ next: Notice, current: StateSnapshot) {
+    private func enqueue(_ incoming: Notice, current: StateSnapshot) {
+        var next = incoming
+        next.tag = incoming.sessionID.flatMap(tagName)
         // The workspace already exposes status and approvals. Avoid replaying stale banners after dismissal.
         guard !current.workspaceOpen, current.voiceCommand == nil, current.voiceMode == nil else { return }
         if next.kind == .completion { flashFinished() }

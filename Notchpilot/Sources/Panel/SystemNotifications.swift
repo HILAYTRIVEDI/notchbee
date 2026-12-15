@@ -153,6 +153,19 @@ final class SystemNotifications: NSObject, UNUserNotificationCenterDelegate {
         return await post(content, identifier: "test-approval") ? .sent : .failed
     }
 
+    /// A banner an outside agent asked for (`notchbee notify`). It opens the agent's session when it has one.
+    func deliverAgentNotice(title: String, body: String?, sessionID: String?) {
+        Task {
+            guard await notificationAuthorization() == .allowed else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title.revealingHiddenCharacters
+            if let body { content.body = body.revealingHiddenCharacters }
+            content.categoryIdentifier = Category.view
+            if let sessionID { content.userInfo = ["threadID": sessionID] }
+            _ = await post(content, identifier: "agent-notice-\(UUID().uuidString)")
+        }
+    }
+
     static func openSystemSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else { return }
         NSWorkspace.shared.open(url)

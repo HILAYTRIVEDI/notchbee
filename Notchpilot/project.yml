@@ -34,6 +34,13 @@ targets:
           - Resources/Notchpilot.entitlements
     dependencies:
       - package: NotchpilotCore
+      # `notchbee`: the command outside agents run from their hooks. Ships beside the engine.
+      - target: notchbee
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
       - package: Sparkle
       - package: KeyboardShortcuts
       - package: FluidAudio
@@ -60,6 +67,20 @@ targets:
         Release:
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
           OTHER_CODE_SIGN_FLAGS: "--options runtime"
+  notchbee:
+    type: tool
+    platform: macOS
+    sources:
+      - path: ../NotchpilotCore/Sources/notchbee
+    dependencies:
+      - package: NotchpilotCore
+        product: NotchbeeBridge
+    settings:
+      base:
+        PRODUCT_NAME: notchbee
+        PRODUCT_BUNDLE_IDENTIFIER: com.hilaytrivedi.Notchbee.cli
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
   NotchpilotTests:
     type: bundle.unit-test
     platform: macOS

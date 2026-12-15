@@ -1,12 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { GitHubMark, NotchMark } from "./icons";
 import { notchPath } from "./notch-shape";
-import { DOWNLOAD_URL, GITHUB_URL } from "./site-links";
+import { DOCS_URL, DOWNLOAD_URL, GITHUB_URL } from "./site-links";
 
 const HEIGHT = 58;
 type Phase = "sweep" | "done" | "rest";
@@ -114,13 +115,14 @@ export function NotchNav() {
         )}
 
         <nav aria-label="Main" className="relative flex h-full items-center gap-2 pr-5 pl-6 sm:pr-6 sm:pl-8">
-          <a href="#top" className="flex items-center gap-2 rounded-md text-ink">
+          <Link href="/#top" className="flex items-center gap-2 rounded-md text-ink">
             <NotchMark className="h-4 w-7" />
             <span className="font-heading text-[17px] font-semibold tracking-[-0.04em]">Notchbee</span>
-          </a>
+          </Link>
           <div className="ml-6 hidden items-center gap-1 text-[13.5px] tracking-[-0.01em] text-slate md:flex">
-            <a href="#how" className="rounded-md px-2.5 py-1.5 transition hover:text-ink">How it works</a>
-            <a href="#open-source" className="rounded-md px-2.5 py-1.5 transition hover:text-ink">Open source</a>
+            <Link href="/#how" className="rounded-md px-2.5 py-1.5 transition hover:text-ink">How it works</Link>
+            <Link href={DOCS_URL} className="rounded-md px-2.5 py-1.5 transition hover:text-ink">Docs</Link>
+            <Link href="/#open-source" className="rounded-md px-2.5 py-1.5 transition hover:text-ink">Open source</Link>
           </div>
           <div className="ml-auto flex items-center gap-2">
             <a

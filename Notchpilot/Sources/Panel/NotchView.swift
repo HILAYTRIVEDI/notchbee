@@ -18,6 +18,7 @@ struct NotchView: View {
     let answerInput: (UserInputRequest, [String: UserInputAnswer]) -> Void
     let dismissInput: (UserInputRequest) -> Void
     let backend: () -> (any AgentBackend)?
+    let externalAgents: () -> ExternalAgentHub?
     let collapse: () -> Void
     let endEditing: () -> Void
     let chooseFolder: @MainActor () async -> URL?
@@ -27,6 +28,7 @@ struct NotchView: View {
     let retryConnection: () -> Void
     let showEngineLogs: () -> Void
     let resolver: ResolveCoordinator
+    let tags: SessionTagsModel
 
     #if DEBUG
     @AppStorage("backendMode") private var backendMode = "Live"
@@ -45,6 +47,12 @@ struct NotchView: View {
     @State private var subscribedThreadID: String?
     @State private var query = ""
     @State private var filter: SessionFilter = .active
+    /// Shows only this tag's sessions. A `#name` in the search does the same.
+    @State private var tagFilter: String?
+    @State private var tagEditing: TagEditing?
+    @State private var tagDraft = ""
+    /// The tag a new session gets when it starts. Kept between launches, since several often share one.
+    @State private var launchTagID: String?
     @State private var drafts: [String: String] = [:]
     @State private var newPrompt = ""
     @State private var newAttachments: [ComposerAttachment] = []
@@ -88,6 +96,8 @@ struct NotchView: View {
     }
 
     private enum Management { case rename, delete }
+    private enum TagTarget: Equatable { case session(String), launch }
+    private enum TagEditing: Equatable { case create(TagTarget), rename(String) }
     private var snapshot: StateSnapshot { state.panelSnapshot }
     private var connected: Bool { snapshot.connection == .connected }
     private var voiceVisible: Bool {
@@ -301,7 +311,7 @@ struct NotchView: View {
                 updateDetails(details)
             }
             .onDisappear {
-                if let id = subscribedThreadID { backend()?.setSessionDetailsVisible(false, sessionId: id) }
+                if let id = subscribedThreadID { setDetailsVisible(false, id) }
                 presentation.setPreviewSession(nil)
             }
         return panel
@@ -355,7 +365,7 @@ struct NotchView: View {
     private func updateDetails(_ details: Details) {
         presentation.setPreviewSession(details.preview ? details.id : nil)
         if let subscribedThreadID, subscribedThreadID != details.id {
-            backend()?.setSessionDetailsVisible(false, sessionId: subscribedThreadID)
+            setDetailsVisible(false, subscribedThreadID)
         }
         subscribedThreadID = details.id
         // A hovered thread was already subscribed, but the workspace still needs its full snapshot.
@@ -367,7 +377,16 @@ struct NotchView: View {
                 replyAttachments[id] = items
             }
             #endif
-            backend()?.setSessionDetailsVisible(true, sessionId: id)
+            setDetailsVisible(true, id)
+        }
+    }
+
+    /// An outside agent's timeline lives in the app, not the engine.
+    private func setDetailsVisible(_ visible: Bool, _ id: String) {
+        if ExternalAgent.isExternal(id) {
+            if visible { externalAgents()?.showDetails(for: id) }
+        } else {
+            backend()?.setSessionDetailsVisible(visible, sessionId: id)
         }
     }
 
@@ -605,7 +624,7 @@ struct NotchView: View {
             needsReview: session.pendingRuntimeRequest?.isApproval == true,
             needsInput: session.pendingRuntimeRequest?.isUserInput == true ||
                 snapshot.pendingUserInputs.contains { $0.concerns(session.id) },
-            connected: connected,
+            connected: connected || ExternalAgent.isExternal(session.id),
             reduceMotion: reduceMotion,
             rowHeight: Self.hoverRowHeight,
             icon: providerIcon(session.providerInstanceId, id: session.id),
@@ -786,7 +805,9 @@ struct NotchView: View {
                     .frame(height: min(approvalHeight, layout.maxContentHeight * footerCapFraction))
                     .padding(.bottom, 5)
                 }
-                if let session, !session.isArchived, managing == nil {
+                if let session, ExternalAgent.isExternal(session.id) {
+                    ExternalSessionFooter(session: session)
+                } else if let session, !session.isArchived, managing == nil {
                     let draft = Binding(get: { drafts[session.id, default: ""] }, set: { drafts[session.id] = $0 })
                     VStack(alignment: .leading, spacing: 0) {
                         if !threadProviders(for: session).isEmpty {
@@ -834,13 +855,31 @@ struct NotchView: View {
         "Review my last commit for bugs",
     ]
 
-    private var filteredSessions: [SessionSummary] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return snapshot.sessions.filter { session in
+    /// The tag the list is narrowed to: a `#name` in the search wins over the chips.
+    private var parsedSearch: (tagID: String?, text: String) {
+        let parsed = SessionGrouping.tagFilter(in: query.trimmingCharacters(in: .whitespacesAndNewlines), store: tags.store)
+        return (parsed.tag?.id ?? tags.store.tag(id: tagFilter)?.id, parsed.rest)
+    }
+
+    private var waitingSessionIDs: Set<String> {
+        Set(snapshot.pendingApprovals.map(\.sessionThreadId)).union(snapshot.pendingUserInputs.map(\.sessionThreadId))
+    }
+
+    /// Sessions that pass the archive, resolved and search filters, before narrowing to one tag.
+    private func visibleSessions(search: String) -> [SessionSummary] {
+        snapshot.sessions.filter { session in
             guard snapshot.showResolved || !session.isSettled else { return false }
             guard filter == .all || session.isArchived == (filter == .archived) else { return false }
-            return search.isEmpty || [session.title, session.providerInstanceId, session.project, session.repository, session.branch]
+            return search.isEmpty || [session.title, session.providerInstanceId, session.project, session.repository,
+                                      session.branch, tags.tag(for: session.id)?.name]
                 .compactMap { $0 }.contains { $0.localizedStandardContains(search) }
+        }
+    }
+
+    private var filteredSessions: [SessionSummary] {
+        let search = parsedSearch
+        return visibleSessions(search: search.text).filter { session in
+            search.tagID == nil || tags.tag(for: session.id)?.id == search.tagID
         }
         .sorted { ($0.lastActivity ?? .distantPast, $0.id) > ($1.lastActivity ?? .distantPast, $1.id) }
     }
@@ -870,6 +909,11 @@ struct NotchView: View {
                 .foregroundStyle(T3.muted).clickableCursor()
             Spacer()
         }
+        if !tags.tags.isEmpty {
+            TagFilterChips(tags: tags.tags, counts: tagCounts,
+                           selection: Binding(get: { tags.store.tag(id: tagFilter)?.id }, set: { tagFilter = $0 }))
+        }
+        if tagEditing != nil { tagEditorRow }
         if let actionError { feedback(actionError) }
         let sessions = filteredSessions
         if connected, snapshot.sessions.isEmpty {
@@ -885,22 +929,137 @@ struct NotchView: View {
             emptyState(icon: "magnifyingglass", title: "No matching sessions",
                        detail: query.isEmpty ? "Nothing in this filter." : "Try a different search.") { EmptyView() }
         }
-        ForEach(sessions) { session in
-            let status = sessionStatusText(session)
-            VStack(alignment: .leading, spacing: 3) {
-                SessionRowView(session: session, statusText: status.text, statusWarning: status.warning,
-                               forceHover: forceHover(session, in: sessions), enabled: connected,
-                               open: { state.apply(.openThread(session.id)) },
-                               match: reduceMotion ? nil : island,
-                               toggleResolve: { session.isSettled ? resolver.reopen(session) : resolver.resolve(session) })
-                    .equatable()
-                if !session.subagents.isEmpty {
-                    SessionAgentsGroup(parent: session) { child in
-                        state.apply(.openSubagent(OpenSubagent(child: child, parent: session)))
-                    }
+        let groups = SessionGrouping.groups(sessions, store: tags.store, waiting: waitingSessionIDs)
+        if groups.allSatisfy({ $0.tag == nil }) {
+            // No tag in use here: the plain list, newest first, as before tags.
+            ForEach(sessions) { sessionRow($0, in: sessions) }
+        } else {
+            ForEach(groups) { group in
+                SessionGroupHeader(group: group, toggle: { tags.setCollapsed(!group.isCollapsed, for: group.id) }) {
+                    groupActions(group)
+                }
+                if !group.isCollapsed {
+                    ForEach(group.sessions) { sessionRow($0, in: sessions) }
                 }
             }
         }
+    }
+
+    private func sessionRow(_ session: SessionSummary, in sessions: [SessionSummary]) -> some View {
+        let status = sessionStatusText(session)
+        return VStack(alignment: .leading, spacing: 3) {
+            SessionRowView(session: session, statusText: status.text, statusWarning: status.warning,
+                           tagColor: tags.tag(for: session.id)?.color.swatch,
+                           forceHover: forceHover(session, in: sessions), enabled: connected,
+                           open: { state.apply(.openThread(session.id)) },
+                           match: reduceMotion ? nil : island,
+                           toggleResolve: { session.isSettled ? resolver.reopen(session) : resolver.resolve(session) })
+                .equatable()
+                .contextMenu { tagMenu(for: session.id) }
+            if !session.subagents.isEmpty {
+                SessionAgentsGroup(parent: session) { child in
+                    state.apply(.openSubagent(OpenSubagent(child: child, parent: session)))
+                }
+            }
+        }
+    }
+
+    // MARK: Tags
+
+    /// Sessions per tag under the current filters, for the chips.
+    private var tagCounts: [String: Int] {
+        var counts: [String: Int] = [:]
+        for session in visibleSessions(search: parsedSearch.text) {
+            if let id = tags.tag(for: session.id)?.id { counts[id, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    private func tagMenu(for sessionID: String) -> some View {
+        Menu("Tag") {
+            TagMenuItems(tags: tags.tags, current: tags.tag(for: sessionID)?.id,
+                         choose: { tags.assign($0, to: sessionID) },
+                         newTag: { beginNewTag(.session(sessionID)) })
+        }
+    }
+
+    @ViewBuilder private func groupActions(_ group: SessionGroup) -> some View {
+        let open = group.sessions.filter { !$0.isSettled }
+        let archivable = group.sessions.filter { !$0.isArchived && !ExternalAgent.isExternal($0.id) }
+        Button("Resolve All") { open.forEach { resolver.resolve($0) } }
+            .disabled(open.isEmpty)
+        Button("Archive All") { archiveAll(archivable) }
+            .disabled(archivable.isEmpty || !connected || busy)
+        Button(group.isCollapsed ? "Expand" : "Collapse") { tags.setCollapsed(!group.isCollapsed, for: group.id) }
+        if let tag = group.tag {
+            Divider()
+            Button("Show Only \(tag.name)") { tagFilter = tag.id }
+            Button("Rename…") {
+                tagDraft = tag.name
+                tagEditing = .rename(tag.id)
+            }
+            Menu("Color") { TagColorMenuItems(current: tag.color) { tags.setColor($0, for: tag.id) } }
+        }
+    }
+
+    private func beginNewTag(_ target: TagTarget) {
+        tagDraft = ""
+        actionError = nil
+        tagEditing = .create(target)
+    }
+
+    private var tagEditorRow: some View {
+        let renaming = if case .rename = tagEditing { true } else { false }
+        return HStack {
+            editor($tagDraft, placeholder: renaming ? "Tag name" : "New tag name", multiline: false) { commitTag() }
+            Button(renaming ? "Save" : "Add") { commitTag() }
+                .disabled(tagDraft.trimmed.isEmpty).clickableCursor()
+            Button("Cancel") {
+                tagEditing = nil
+                tagDraft = ""
+                endEditing()
+            }
+            .clickableCursor()
+        }
+    }
+
+    private func commitTag() {
+        guard let editing = tagEditing, !tagDraft.trimmed.isEmpty else { return }
+        switch editing {
+        case .rename(let id):
+            guard tags.rename(id, to: tagDraft) else {
+                actionError = "Another tag already has that name."
+                return
+            }
+        case .create(let target):
+            // An existing name picks that tag rather than making a second one.
+            guard let tag = tags.create(name: tagDraft) else { return }
+            switch target {
+            case .session(let id): tags.assign(tag.id, to: id)
+            case .launch: launchTagID = tag.id
+            }
+        }
+        actionError = nil
+        tagEditing = nil
+        tagDraft = ""
+        endEditing()
+    }
+
+    private func archiveAll(_ sessions: [SessionSummary]) {
+        perform { backend in
+            for session in sessions { try await backend.mutateThread(sessionID: session.id, mutation: .archive) }
+        }
+    }
+
+    private func tagPill(_ tag: SessionTag) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(tag.color.swatch).frame(width: 6, height: 6)
+            Text(tag.name).lineLimit(1)
+        }
+        .foregroundStyle(T3.muted)
+        .padding(.horizontal, 6)
+        .frame(height: 16)
+        .background(tag.color.swatch.opacity(0.14), in: Capsule())
     }
 
     private func emptyState<Action: View>(icon: String, title: String, detail: String,
@@ -944,7 +1103,7 @@ struct NotchView: View {
                         help: session.isSettled ? "Reopen this thread" : "Resolve this thread (⌘⇧D)") {
             session.isSettled ? resolver.reopen(session) : resolver.resolve(session)
         }
-        .disabled(!connected)
+        .disabled(!connected && !ExternalAgent.isExternal(session.id))
         .accessibilityLabel(session.isSettled ? "Reopen thread" : "Resolve thread")
     }
 
@@ -963,6 +1122,7 @@ struct NotchView: View {
                                 .monospacedDigit().foregroundStyle(.secondary)
                         }
                         if session.isArchived { Text("Archived").foregroundStyle(.secondary) }
+                        if let tag = tags.tag(for: session.id) { tagPill(tag) }
                     }
                 }
                 Spacer(minLength: 0)
@@ -971,7 +1131,7 @@ struct NotchView: View {
                         .disabled(!connected || busy).clickableCursor()
                 }
                 if !isSubagentSession { threadResolveButton(session) }
-                threadMenu(session)
+                if ExternalAgent.isExternal(session.id) { externalThreadMenu(session) } else { threadMenu(session) }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -979,7 +1139,7 @@ struct NotchView: View {
                 RoundedRectangle(cornerRadius: 10).fill(T3.fill)
                     .notchMatch("session-\(session.id)", in: island, enabled: !reduceMotion)
             }
-            if session.workspacePath != nil, !session.isArchived {
+            if session.workspacePath != nil, !session.isArchived, !ExternalAgent.isExternal(session.id) {
                 WorkspaceSection(model: workspace)
             }
             let chips = AgentStrip.chips(for: session, conversation: snapshot.conversation)
@@ -993,6 +1153,7 @@ struct NotchView: View {
                     Button("Cancel") { managing = nil }.clickableCursor()
                 }
             }
+            if tagEditing != nil { tagEditorRow }
             if case .delete = managing {
                 HStack {
                     Text("Permanently delete this thread?").fixedSize(horizontal: false, vertical: true)
@@ -1005,6 +1166,7 @@ struct NotchView: View {
             if let actionError { feedback(actionError).lineLimit(3).help(actionError) }
         }
         .task(id: WorkspaceBinding(session: session, connected: connected)) {
+            guard !ExternalAgent.isExternal(session.id) else { return }
             workspace.backend = { backend() as? any WorkspaceBackend }
             workspace.bind(threadID: session.id, projectID: session.projectID, path: session.isArchived ? nil : session.workspacePath,
                            agentRunning: session.status == .running, connected: connected)
@@ -1091,9 +1253,9 @@ struct NotchView: View {
             HStack {
                 Text("Conversation unavailable").foregroundStyle(.secondary)
                 Button("Retry") {
-                    if let id = snapshot.openThreadID { backend()?.setSessionDetailsVisible(true, sessionId: id) }
+                    if let id = snapshot.openThreadID { setDetailsVisible(true, id) }
                 }
-                .disabled(!connected).clickableCursor()
+                .disabled(!connected && !ExternalAgent.isExternal(snapshot.openThreadID)).clickableCursor()
             }
         }
     }
@@ -1180,8 +1342,38 @@ struct NotchView: View {
         }
     }
 
+    /// An outside agent is run from its own terminal: the notch can only stop showing it.
+    private func externalThreadMenu(_ session: SessionSummary) -> some View {
+        Menu {
+            if let path = session.workspacePath {
+                Button("Reveal Folder in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)])
+                }
+            }
+            tagMenu(for: session.id)
+            Divider()
+            Button("Remove from Notch") { externalAgents()?.remove(session.id) }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(T3.muted)
+                .frame(width: 28, height: 28)
+                .background(T3.fill, in: Circle())
+                .overlay(Circle().strokeBorder(T3.border, lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).clickableCursor()
+        .fixedSize()
+        .accessibilityLabel("Session options")
+        .help("Session options")
+    }
+
     private func threadMenu(_ session: SessionSummary) -> some View {
         Menu {
+            if !isSubagentSession {
+                tagMenu(for: session.id)
+                Divider()
+            }
             Button("Rename…") {
                 titleDraft = session.title
                 managing = .rename
@@ -1220,14 +1412,14 @@ struct NotchView: View {
                         request: request, action: mac,
                         sessionLine: request.subagentName.map { isThread ? "Subagent · \($0)" : "\(request.sessionName) · Subagent \($0)" }
                             ?? (isThread ? nil : request.sessionName),
-                        connected: connected,
+                        connected: connected || ExternalAgent.isExternal(request.id),
                         // The footer takes 0.6 of the content height; the rest of the card is about 150pt.
                         maxBlockHeight: layout.maxContentHeight * 0.6 - 150,
                         gate: $scriptGate,
                         deny: { respond(request, .declined) },
                         approve: { approveReviewed(request) }
                     )
-                    .disabled(!connected)
+                    .disabled(!connected && !ExternalAgent.isExternal(request.id))
                     .id(request.id)
                 } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -1269,7 +1461,7 @@ struct NotchView: View {
                         .disabled(!request.canApprove)
                     }
                 }
-                .disabled(!connected)
+                .disabled(!connected && !ExternalAgent.isExternal(request.id))
                 .padding(10)
                 .background(T3.warning.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(T3.warning.opacity(0.30), lineWidth: 1))
@@ -1288,7 +1480,7 @@ struct NotchView: View {
                     submit: { answerInput(request, $0) }, dismiss: { dismissInput(request) }
                 )
                 .id(request.id)
-                .disabled(!connected)
+                .disabled(!connected && !ExternalAgent.isExternal(request.id))
             }
         }
     }
@@ -1297,6 +1489,20 @@ struct NotchView: View {
         PanelIconButton(icon: "folder.badge.plus", size: 26, help: "Open folder…", action: openFolder)
             .accessibilityLabel("Open folder")
             .disabled(!connected || openingFolder)
+    }
+
+    private var launchTagChip: some View {
+        let current = tags.store.tag(id: launchTagID)
+        return PickerChip(icon: "tag", title: "Tag", value: current?.name ?? "None") {
+            Button {
+                launchTagID = nil
+            } label: {
+                if current == nil { Label("None", systemImage: "checkmark") } else { Text("None") }
+            }
+            if !tags.tags.isEmpty { Divider() }
+            TagMenuItems(tags: tags.tags, current: current?.id, choose: { launchTagID = $0 },
+                         newTag: { beginNewTag(.launch) })
+        }
     }
 
     /// Picker tag for the "Open folder…" entry in the Project menu. Never a real project id.
@@ -1328,6 +1534,7 @@ struct NotchView: View {
             connectionNotice
             if let folderError { feedback(folderError) }
             launchOptions
+            if tagEditing != nil { tagEditorRow }
         }
         .disabled(launching)
         .onChange(of: projectID) { launchInputChanged() }
@@ -1423,6 +1630,10 @@ struct NotchView: View {
                         .labelsHidden().clickableCursor()
                     }
                     .disabled(!ready)
+                }
+                GridRow {
+                    launchTagChip
+                    Color.clear.frame(height: 1)
                 }
             }
             HStack(spacing: 8) {
@@ -1588,6 +1799,7 @@ struct NotchView: View {
             defer { launching = false }
             do {
                 let id = try await backend.launchThread(request)
+                if let tag = tags.store.tag(id: launchTagID) { tags.assign(tag.id, to: id) }
                 NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
                 if newPrompt == request.prompt { newPrompt = "" }
                 if newAttachments == request.attachments { newAttachments = [] }
@@ -1612,6 +1824,7 @@ struct NotchView: View {
         guard session?.id == id else { return }
         perform { backend in
             try await backend.mutateThread(sessionID: id, mutation: mutation)
+            if case .delete = mutation { tags.forget(id) }
             if snapshot.openThreadID == id { managing = nil }
         }
     }
@@ -1676,6 +1889,7 @@ struct NotchView: View {
         updateShortcuts()
         managing = nil
         actionError = nil
+        tagEditing = nil
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {
@@ -1870,6 +2084,8 @@ private struct SessionRowView: View, Equatable {
     let session: SessionSummary
     let statusText: String
     let statusWarning: Bool
+    /// The session's tag color, drawn as a thin edge on the row.
+    var tagColor: Color?
     var forceHover = false
     let enabled: Bool
     let open: () -> Void
@@ -1880,7 +2096,7 @@ private struct SessionRowView: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.session == rhs.session && lhs.statusText == rhs.statusText && lhs.statusWarning == rhs.statusWarning
-            && lhs.forceHover == rhs.forceHover && lhs.enabled == rhs.enabled && lhs.match == rhs.match
+            && lhs.tagColor == rhs.tagColor && lhs.forceHover == rhs.forceHover && lhs.enabled == rhs.enabled && lhs.match == rhs.match
     }
 
     private var dotColor: Color {
@@ -1947,6 +2163,12 @@ private struct SessionRowView: View, Equatable {
             RoundedRectangle(cornerRadius: 10).fill(hovering ? T3.fillHover : T3.fill)
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(hovering ? T3.borderStrong : T3.border, lineWidth: 1))
                 .notchMatch("session-\(session.id)", in: match)
+        }
+        .overlay(alignment: .leading) {
+            if let tagColor {
+                Capsule().fill(tagColor).frame(width: 3).padding(.vertical, 10).padding(.leading, 3)
+                    .accessibilityHidden(true)
+            }
         }
         .onHover { pointerInside = $0 }
         .accessibilityElement(children: .contain)

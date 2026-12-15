@@ -17,6 +17,7 @@ final class ResolveCoordinator {
 
     private(set) var toast: Toast?
     @ObservationIgnored var backend: () -> (any AgentBackend)? = { nil }
+    @ObservationIgnored var externalAgents: () -> ExternalAgentHub? = { nil }
     @ObservationIgnored private let state: AppState
     @ObservationIgnored private var dismissal: Task<Void, Never>?
 
@@ -55,6 +56,15 @@ final class ResolveCoordinator {
     }
 
     private func change(_ session: SessionSummary, resolved: Bool) {
+        if ExternalAgent.isExternal(session.id), let hub = externalAgents() {
+            // Outside sessions are settled in the app only; the agent never hears about it.
+            hub.setSettled(resolved, for: session.id)
+            if resolved, state.panelSnapshot.openThreadID == session.id, state.panelSnapshot.panelTab == .thread {
+                state.apply(.selectPanelTab(.sessions))
+            }
+            dismiss()
+            return
+        }
         guard connected, let backend = backend() else {
             show(.init(sessionID: nil, message: "Not connected", undoable: false, isError: true))
             return

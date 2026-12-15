@@ -10,8 +10,16 @@ import { hasMedia, mediaAvailability } from "@/lib/media";
 const PENDING = ["attachments", "notification", "usage"].flatMap((name) => [`${name}.mp4`, `${name}.jpg`]);
 
 export default function Home() {
-  // The 3D film replaces the 21 s launch video as soon as film.mp4 and film.jpg are in public/media.
-  const film = hasMedia("film.mp4") && hasMedia("film.jpg")
+  // The 1.3.0 launch video leads; the older films stand in if its files are missing.
+  const film = hasMedia("launch-1.3.0.mp4") && hasMedia("launch-1.3.0.jpg")
+    ? {
+        src: "/media/launch-1.3.0.mp4",
+        poster: "/media/launch-1.3.0.jpg",
+        duration: "0:36",
+        label:
+          "Notchbee 1.3 launch video: agent windows pile up until the notch takes over. A terminal agent is approved from the notch, an MCP agent posts progress, sends a notification and asks a question, and sessions are tagged, grouped, filtered and resolved together.",
+      }
+    : hasMedia("film.mp4") && hasMedia("film.jpg")
     ? {
         src: "/media/film.mp4",
         poster: "/media/film.jpg",

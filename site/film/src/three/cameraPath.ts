@@ -7,9 +7,9 @@ import { LID_DOWN, LID_NORMAL, NOTCH_CENTRE } from "./MacBook";
  *  - `dist`: distance to that point, `az`: degrees around it (0 = straight out of the screen, + = camera to the right)
  *  - `el`: degrees above the horizon, `fov`: vertical field of view, `range`: depth of field, in cm
  */
-type Key = { t: number; sx: number; sy: number; dist: number; az: number; el: number; fov: number; range: number; roll?: number };
+export type Key = { t: number; sx: number; sy: number; dist: number; az: number; el: number; fov: number; range: number; roll?: number };
 
-const K = (t: number, sx: number, sy: number, dist: number, az: number, el: number, fov: number, range: number, roll = 0): Key =>
+export const K = (t: number, sx: number, sy: number, dist: number, az: number, el: number, fov: number, range: number, roll = 0): Key =>
   ({ t, sx, sy, dist, az, el, fov, range, roll });
 
 export const KEYS: Key[] = [
@@ -49,9 +49,9 @@ const hermite = (p0: number, p1: number, m0: number, m1: number, h: number, s: n
   return (2 * s3 - 3 * s2 + 1) * p0 + (s3 - 2 * s2 + s) * h * m0 + (-2 * s3 + 3 * s2) * p1 + (s3 - s2) * h * m1;
 };
 
-const sample = (field: keyof Omit<Key, "t">, time: number) => {
-  const ts = KEYS.map((k) => k.t);
-  const ps = KEYS.map((k) => (k[field] as number) ?? 0);
+const sample = (field: keyof Omit<Key, "t">, time: number, keys: Key[]) => {
+  const ts = keys.map((k) => k.t);
+  const ps = keys.map((k) => (k[field] as number) ?? 0);
   const t = Math.min(Math.max(time, ts[0]), ts[ts.length - 1]);
   let i = 0;
   while (i < ts.length - 2 && t > ts[i + 1]) i++;
@@ -66,16 +66,16 @@ const sample = (field: keyof Omit<Key, "t">, time: number) => {
 
 export type Pose = { position: THREE.Vector3; target: THREE.Vector3; fov: number; range: number; dist: number; roll: number };
 
-export const poseAt = (time: number): Pose => {
-  const sx = sample("sx", time);
-  const sy = sample("sy", time);
-  const dist = sample("dist", time);
-  const az = THREE.MathUtils.degToRad(sample("az", time));
-  const el = THREE.MathUtils.degToRad(sample("el", time));
+export const poseAt = (time: number, keys: Key[] = KEYS): Pose => {
+  const sx = sample("sx", time, keys);
+  const sy = sample("sy", time, keys);
+  const dist = sample("dist", time, keys);
+  const az = THREE.MathUtils.degToRad(sample("az", time, keys));
+  const el = THREE.MathUtils.degToRad(sample("el", time, keys));
   const target = NOTCH_CENTRE.clone().add(new THREE.Vector3(sx, 0, 0)).add(LID_DOWN.clone().multiplyScalar(sy));
   const position = target
     .clone()
     .add(new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(dist));
   void LID_NORMAL;
-  return { position, target, fov: sample("fov", time), range: sample("range", time), dist, roll: 0 };
+  return { position, target, fov: sample("fov", time, keys), range: sample("range", time, keys), dist, roll: 0 };
 };
