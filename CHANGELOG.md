@@ -13,6 +13,10 @@ Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semve
 - A `notchbee` command-line tool inside the app, with `setup`, `status`, `notify`, `ask` and `mcp`. The MCP server gives any agent `notch_status`, `notch_notify` and `notch_ask`.
 - Website: docs pages at [notchbee.vercel.app/docs](https://notchbee.vercel.app/docs) and a new launch video.
 
+### Fixed
+
+- The notch kept glowing for a terminal session after you resolved it, after you interrupted its turn with Esc, or after a status line arrived once the turn had ended. Resolved sessions no longer light the notch, Claude Code's idle prompt now ends an interrupted turn, and status lines no longer mark a session as running.
+
 ### Security
 
 - Outside agents connect through a Unix socket that only your user can open (folder `0700`, socket `0600`, with the client's user checked on every connection). No network port is opened.

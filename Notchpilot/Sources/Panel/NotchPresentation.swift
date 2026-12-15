@@ -69,7 +69,8 @@ final class NotchPresentation {
     }
 
     private static func runningCount(in state: StateSnapshot, excluding waiting: Set<String>) -> Int {
-        state.sessions.lazy.filter { $0.status == .running && !$0.isArchived && !waiting.contains($0.id) }.count
+        // A session the user has resolved no longer lights the notch, even if its agent still reports it as running.
+        state.sessions.lazy.filter { $0.status == .running && !$0.isArchived && !$0.isSettled && !waiting.contains($0.id) }.count
     }
 
     /// What the collapsed notch's wings show. `nil` means idle: the notch is exactly the hardware notch.

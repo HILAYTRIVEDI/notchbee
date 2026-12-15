@@ -41,6 +41,9 @@ public enum ExternalAgentEvent: Sendable, Equatable {
     case permission(ExternalToolCall)
     case notification(String)
     case stopped(lastMessage: String?)
+    /// The agent is idle at its prompt, waiting for the user. Claude Code says so a while after a turn ends, including
+    /// a turn the user interrupted, which sends no `Stop`.
+    case waitingForUser
     case sessionEnded
     case status(String)
 }
@@ -112,10 +115,15 @@ public enum HookTranslator {
         case "PermissionRequest":
             event = .permission(toolCall(payload))
         case "Notification":
-            // Permission prompts arrive as PermissionRequest, and an idle prompt means the turn already stopped.
+            // Permission prompts arrive as PermissionRequest. An idle prompt means the turn is over, even one that was
+            // interrupted and so never sent Stop.
             let type = payload.text("notification_type")
-            guard type != "permission_prompt", type != "idle_prompt", let message = payload.text("message") else { return nil }
-            event = .notification(message)
+            if type == "idle_prompt" {
+                event = .waitingForUser
+            } else {
+                guard type != "permission_prompt", let message = payload.text("message") else { return nil }
+                event = .notification(message)
+            }
         case "Stop":
             event = .stopped(lastMessage: payload.text("last_assistant_message"))
         case "SessionEnd":
@@ -250,8 +258,16 @@ public struct ExternalAgentTracker: Sendable {
                 session.summary.status = .completed
                 session.summary.latestTurnEndedAt = now
             }
+        case .waitingForUser:
+            // Only ends a turn that is still marked as running; a waiting approval keeps it open.
+            if session.summary.status == .running, session.summary.pendingRuntimeRequest == nil, signal.helper == nil {
+                session.openTools.removeAll()
+                session.summary.status = .completed
+                session.summary.latestTurnEndedAt = now
+            }
         case .status(let text):
-            if session.summary.status != .running { session.summary.status = .running }
+            // A progress line, not a sign of work: it can come from a script after the turn has ended, and marking the
+            // session running then would leave the notch glowing. Tool hooks already mark a working turn as running.
             append(.init(id: nextID(), kind: .activity, text: text, timestamp: stamp), to: &session, events: &events, id: id)
         }
         sessions[id] = session
