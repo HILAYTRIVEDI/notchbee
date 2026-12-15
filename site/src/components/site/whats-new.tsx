@@ -1,10 +1,11 @@
-import { ArrowUpRight } from "lucide-react";
-import { RELEASE_URL, VERSION } from "./site-links";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
+import Link from "next/link";
+import { DOCS_URL, RELEASE_URL, VERSION } from "./site-links";
 
 const ITEMS = [
-  { title: "Parallel agents", body: "Open any helper and message it.", href: "#agents" },
-  { title: "Mac actions", body: "Links, emails, Shortcuts. You approve each one.", href: "#mac" },
-  { title: "Stays open", body: "Closes on a click outside, the chevron or Esc.", href: "#glance" },
+  { title: "Terminal agents", body: "Claude Code and Codex from your terminal, approved from the notch.", href: "/docs/outside-agents" },
+  { title: "Notch tools over MCP", body: "Any agent can post progress, notify you or ask and wait.", href: "/docs/mcp" },
+  { title: "Session tags", body: "Group sessions by client or project. Filter and clear a group at once.", href: "/docs/tags" },
 ];
 
 /** A compact strip of what the latest release added, linking to its notes. */
@@ -16,25 +17,34 @@ export function WhatsNew() {
           <h2 id="whats-new" className="font-heading text-[18px] font-semibold tracking-[-0.03em] text-ink">
             What’s new in {VERSION}
           </h2>
-          <a
-            href={RELEASE_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[13.5px] tracking-[-0.01em] text-slate transition hover:text-ink"
-          >
-            Release notes
-            <ArrowUpRight className="size-3.5" />
-          </a>
+          <div className="flex items-center gap-4">
+            <Link
+              href={DOCS_URL}
+              className="inline-flex items-center gap-1 text-[13.5px] tracking-[-0.01em] text-slate transition hover:text-ink"
+            >
+              Read the docs
+              <ArrowRight className="size-3.5" />
+            </Link>
+            <a
+              href={RELEASE_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[13.5px] tracking-[-0.01em] text-slate transition hover:text-ink"
+            >
+              Release notes
+              <ArrowUpRight className="size-3.5" />
+            </a>
+          </div>
         </div>
         <ul className="mt-4 grid gap-4 sm:grid-cols-3 sm:gap-6">
           {ITEMS.map((item) => (
             <li key={item.title}>
-              <a href={item.href} className="group block">
+              <Link href={item.href} className="group block">
                 <p className="text-[15px] font-medium tracking-[-0.015em] text-ink transition group-hover:text-comet-a">
                   {item.title}
                 </p>
                 <p className="mt-0.5 text-[14px] leading-snug tracking-[-0.01em] text-slate">{item.body}</p>
-              </a>
+              </Link>
             </li>
           ))}
         </ul>

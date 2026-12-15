@@ -56,8 +56,8 @@ export function Hero({ film }: { film: Film }) {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.85 }}
         >
-          Run Claude and Codex sessions from your MacBook’s notch. It glows while they work, asks when they need you,
-          and turns green when they’re done.
+          Run Claude and Codex sessions from your MacBook’s notch, or bring the ones in your terminal. It glows while
+          they work, asks when they need you, and turns green when they’re done.
         </motion.p>
 
         <motion.div

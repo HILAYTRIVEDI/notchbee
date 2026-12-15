@@ -21,7 +21,7 @@ const geistMono = Geist_Mono({
 
 const TITLE = "Notchbee: your coding agents, in the notch";
 const DESCRIPTION =
-  "Run Claude and Codex sessions from your MacBook's notch. Notchbee 1.2.0 adds parallel agents you can message and Mac actions you approve one by one.";
+  "Run Claude and Codex sessions from your MacBook's notch. Notchbee 1.3.0 brings in the agents you run in your terminal, lets any MCP agent ask you questions in the notch, and groups sessions under your own tags.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

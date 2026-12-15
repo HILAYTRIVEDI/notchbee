@@ -1,8 +1,9 @@
+import Link from "next/link";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Accent } from "./accent";
 import { AppleMark, GitHubMark, NotchMark } from "./icons";
-import { DOWNLOAD_URL, GITHUB_URL, RELEASE_URL, VERSION } from "./site-links";
+import { DOCS_URL, DOWNLOAD_URL, GITHUB_URL, RELEASE_URL, VERSION } from "./site-links";
 
 const FACTS = ["macOS 26 on Apple Silicon", "Codex, Claude, Cursor and more", "Dictation stays on your Mac", "Open source"];
 
@@ -68,12 +69,13 @@ export function Footer() {
   return (
     <footer className="border-t border-hairline px-5 py-10">
       <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-6 text-[13px] text-slate sm:flex-row">
-        <a href="#top" className="flex items-center gap-2 text-ink">
+        <Link href="/#top" className="flex items-center gap-2 text-ink">
           <NotchMark className="h-3.5 w-6" />
           <span className="font-heading text-[15px] font-semibold tracking-[-0.03em]">Notchbee</span>
-        </a>
+        </Link>
         <nav aria-label="Footer" className="flex items-center gap-5">
-          <a href="#how" className="transition hover:text-ink">How it works</a>
+          <Link href="/#how" className="transition hover:text-ink">How it works</Link>
+          <Link href={DOCS_URL} className="transition hover:text-ink">Docs</Link>
           <a href={GITHUB_URL} target="_blank" rel="noreferrer" className="transition hover:text-ink">GitHub</a>
           <a href={`${GITHUB_URL}/issues`} target="_blank" rel="noreferrer" className="transition hover:text-ink">Report an issue</a>
         </nav>
