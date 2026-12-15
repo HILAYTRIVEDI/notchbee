@@ -58,6 +58,7 @@ Screenshots use the app's built-in demo data.
 - **Live status in the notch.** See which agents are running, which are waiting for you, and which have finished.
 - **Full threads.** Streaming replies, folded work logs (commands run, files read and edited), plans, to-dos and diffs.
 - **Parallel agents.** Helpers an agent starts show up as their own sessions, in a collapsible agents strip inside the thread and behind an "N agents" control in the session list. Open any one and message it directly.
+- **Tags.** Group sessions under your own tags, such as "Client A" or "Side project". The list shows a collapsible section per tag, chips filter it to one tag, and the notch says which tag needs you. Manage tags in **Settings → Tags**.
 - **System notifications** when an agent finishes or needs you, even while another app is in full screen.
 - **A clear "thinking" state**, so you always know when the model is working.
 

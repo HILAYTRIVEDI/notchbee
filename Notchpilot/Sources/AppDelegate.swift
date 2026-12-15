@@ -319,6 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 finish: { UserDefaults.standard.set(true, forKey: "onboardingCompleted") },
                 showEngineLogs: { [weak self] in self?.showEngineLogs() },
                 usage: usage, initialSection: section, externalAgents: externalAgents,
+                tags: notchController.tags,
                 sendTestNotification: { [weak self] in await self?.notifications.sendTestApproval() ?? .failed }
             ))
             settingsWindow = window

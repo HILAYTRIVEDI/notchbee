@@ -8,6 +8,8 @@ Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semve
 
 - Outside agents: Claude Code and Codex sessions that you start in a terminal or an IDE now appear in the notch. You can see their prompts and tool calls, and answer their permission requests there. If Notchbee isn't running, or you don't answer, the agent asks in its own UI as before.
 - **Settings → Outside agents**: connect or disconnect the hooks for Claude Code and Codex, and copy the command that adds Notchbee's MCP server.
+- Session tags. Make your own tags, each with a colour, and give a session one from its right-click menu, its thread menu, or the New session screen. The sessions list groups sessions under collapsible tag headers, each showing a count and whether anything inside needs you. Untagged sessions come last. Chips beside the search filter the list to one tag, and so does typing `#name` in the search. A header's menu can resolve or archive every session under it. The collapsed notch names the tag, for example "Client A · Claude needs approval".
+- **Settings → Tags**: create, rename, recolour, reorder and delete tags. Deleting a tag leaves its sessions untagged. Tags are saved on your Mac in `session-tags.json`.
 - A `notchbee` command-line tool inside the app, with `setup`, `status`, `notify`, `ask` and `mcp`. The MCP server gives any agent `notch_status`, `notch_notify` and `notch_ask`.
 
 ### Security

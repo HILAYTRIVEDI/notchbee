@@ -146,6 +146,8 @@ final class NotchPanelController {
     private var layout: NotchLayout?
     private var displayUpdateQueued = false
     let presentation = NotchPresentation()
+    /// The user's session tags, shared with Settings.
+    let tags = SessionTagsModel()
     private var visiblePath: CGPath?
     private var effect: NSVisualEffectView?
     private let effectMask = CAShapeLayer()
@@ -187,6 +189,7 @@ final class NotchPanelController {
         self.appState = appState
         self.voice = voice
         self.usage = usage
+        presentation.tagName = { [tags] id in tags.tag(for: id)?.name }
         panel = NotchPanel(
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
@@ -412,7 +415,8 @@ final class NotchPanelController {
                 showHotkeyRecorder: { [weak self] in self?.showHotkeyRecorder() },
                 retryConnection: { [weak self] in self?.retryConnection() },
                 showEngineLogs: { [weak self] in self?.showEngineLogs() },
-                resolver: resolver
+                resolver: resolver,
+                tags: tags
             )
             let hostingView = NotchHostingView(rootView: view)
             hostingView.sizingOptions = []
