@@ -91,6 +91,10 @@ Screenshots use the app's built-in demo data.
 
 You bring your own accounts and subscriptions. Notchbee never sees your provider credentials beyond what each agent's own tooling needs on your Mac.
 
+### Agents you run yourself
+
+Claude Code and Codex sessions that you start in a terminal or an IDE can show up in the notch too. You can follow what they do and answer their permission requests from the notch. They can also post status lines, send notifications and ask you questions through a small MCP server. Turn this on in **Settings → Outside agents**. See [docs/outside-agents.md](docs/outside-agents.md).
+
 ## Privacy
 
 Notchbee is built on one rule: **your work stays yours.**

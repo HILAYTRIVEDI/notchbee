@@ -41,6 +41,7 @@ fi
 
 sign() { codesign --force --sign "$identity" "$stamp" --options runtime "$@"; }
 sign --identifier com.hilaytrivedi.Notchbee.engine --entitlements Engine.entitlements "$app/Contents/Helpers/notchbee-engine"
+sign --identifier com.hilaytrivedi.Notchbee.cli "$app/Contents/Helpers/notchbee"
 while IFS= read -r -d '' item; do
   sign --preserve-metadata=identifier,entitlements "$item"
 done < <(find "$app/Contents/Frameworks" -depth \( -type d \( -name '*.framework' -o -name '*.xpc' -o -name '*.app' \) -o -type f \( -name Autoupdate -o -name '*.dylib' \) \) -print0)

@@ -2,6 +2,18 @@
 
 Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- Outside agents: Claude Code and Codex sessions that you start in a terminal or an IDE now appear in the notch. You can see their prompts and tool calls, and answer their permission requests there. If Notchbee isn't running, or you don't answer, the agent asks in its own UI as before.
+- **Settings → Outside agents**: connect or disconnect the hooks for Claude Code and Codex, and copy the command that adds Notchbee's MCP server.
+- A `notchbee` command-line tool inside the app, with `setup`, `status`, `notify`, `ask` and `mcp`. The MCP server gives any agent `notch_status`, `notch_notify` and `notch_ask`.
+
+### Security
+
+- Outside agents connect through a Unix socket that only your user can open (folder `0700`, socket `0600`, with the client's user checked on every connection). No network port is opened.
+
 ## 1.2.0 — 2026-12-02
 
 ### Added

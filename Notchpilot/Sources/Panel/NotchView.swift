@@ -18,6 +18,7 @@ struct NotchView: View {
     let answerInput: (UserInputRequest, [String: UserInputAnswer]) -> Void
     let dismissInput: (UserInputRequest) -> Void
     let backend: () -> (any AgentBackend)?
+    let externalAgents: () -> ExternalAgentHub?
     let collapse: () -> Void
     let endEditing: () -> Void
     let chooseFolder: @MainActor () async -> URL?
@@ -301,7 +302,7 @@ struct NotchView: View {
                 updateDetails(details)
             }
             .onDisappear {
-                if let id = subscribedThreadID { backend()?.setSessionDetailsVisible(false, sessionId: id) }
+                if let id = subscribedThreadID { setDetailsVisible(false, id) }
                 presentation.setPreviewSession(nil)
             }
         return panel
@@ -355,7 +356,7 @@ struct NotchView: View {
     private func updateDetails(_ details: Details) {
         presentation.setPreviewSession(details.preview ? details.id : nil)
         if let subscribedThreadID, subscribedThreadID != details.id {
-            backend()?.setSessionDetailsVisible(false, sessionId: subscribedThreadID)
+            setDetailsVisible(false, subscribedThreadID)
         }
         subscribedThreadID = details.id
         // A hovered thread was already subscribed, but the workspace still needs its full snapshot.
@@ -367,7 +368,16 @@ struct NotchView: View {
                 replyAttachments[id] = items
             }
             #endif
-            backend()?.setSessionDetailsVisible(true, sessionId: id)
+            setDetailsVisible(true, id)
+        }
+    }
+
+    /// An outside agent's timeline lives in the app, not the engine.
+    private func setDetailsVisible(_ visible: Bool, _ id: String) {
+        if ExternalAgent.isExternal(id) {
+            if visible { externalAgents()?.showDetails(for: id) }
+        } else {
+            backend()?.setSessionDetailsVisible(visible, sessionId: id)
         }
     }
 
@@ -605,7 +615,7 @@ struct NotchView: View {
             needsReview: session.pendingRuntimeRequest?.isApproval == true,
             needsInput: session.pendingRuntimeRequest?.isUserInput == true ||
                 snapshot.pendingUserInputs.contains { $0.concerns(session.id) },
-            connected: connected,
+            connected: connected || ExternalAgent.isExternal(session.id),
             reduceMotion: reduceMotion,
             rowHeight: Self.hoverRowHeight,
             icon: providerIcon(session.providerInstanceId, id: session.id),
@@ -786,7 +796,9 @@ struct NotchView: View {
                     .frame(height: min(approvalHeight, layout.maxContentHeight * footerCapFraction))
                     .padding(.bottom, 5)
                 }
-                if let session, !session.isArchived, managing == nil {
+                if let session, ExternalAgent.isExternal(session.id) {
+                    ExternalSessionFooter(session: session)
+                } else if let session, !session.isArchived, managing == nil {
                     let draft = Binding(get: { drafts[session.id, default: ""] }, set: { drafts[session.id] = $0 })
                     VStack(alignment: .leading, spacing: 0) {
                         if !threadProviders(for: session).isEmpty {
@@ -944,7 +956,7 @@ struct NotchView: View {
                         help: session.isSettled ? "Reopen this thread" : "Resolve this thread (⌘⇧D)") {
             session.isSettled ? resolver.reopen(session) : resolver.resolve(session)
         }
-        .disabled(!connected)
+        .disabled(!connected && !ExternalAgent.isExternal(session.id))
         .accessibilityLabel(session.isSettled ? "Reopen thread" : "Resolve thread")
     }
 
@@ -971,7 +983,7 @@ struct NotchView: View {
                         .disabled(!connected || busy).clickableCursor()
                 }
                 if !isSubagentSession { threadResolveButton(session) }
-                threadMenu(session)
+                if ExternalAgent.isExternal(session.id) { externalThreadMenu(session) } else { threadMenu(session) }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -979,7 +991,7 @@ struct NotchView: View {
                 RoundedRectangle(cornerRadius: 10).fill(T3.fill)
                     .notchMatch("session-\(session.id)", in: island, enabled: !reduceMotion)
             }
-            if session.workspacePath != nil, !session.isArchived {
+            if session.workspacePath != nil, !session.isArchived, !ExternalAgent.isExternal(session.id) {
                 WorkspaceSection(model: workspace)
             }
             let chips = AgentStrip.chips(for: session, conversation: snapshot.conversation)
@@ -1005,6 +1017,7 @@ struct NotchView: View {
             if let actionError { feedback(actionError).lineLimit(3).help(actionError) }
         }
         .task(id: WorkspaceBinding(session: session, connected: connected)) {
+            guard !ExternalAgent.isExternal(session.id) else { return }
             workspace.backend = { backend() as? any WorkspaceBackend }
             workspace.bind(threadID: session.id, projectID: session.projectID, path: session.isArchived ? nil : session.workspacePath,
                            agentRunning: session.status == .running, connected: connected)
@@ -1091,9 +1104,9 @@ struct NotchView: View {
             HStack {
                 Text("Conversation unavailable").foregroundStyle(.secondary)
                 Button("Retry") {
-                    if let id = snapshot.openThreadID { backend()?.setSessionDetailsVisible(true, sessionId: id) }
+                    if let id = snapshot.openThreadID { setDetailsVisible(true, id) }
                 }
-                .disabled(!connected).clickableCursor()
+                .disabled(!connected && !ExternalAgent.isExternal(snapshot.openThreadID)).clickableCursor()
             }
         }
     }
@@ -1180,6 +1193,30 @@ struct NotchView: View {
         }
     }
 
+    /// An outside agent is run from its own terminal: the notch can only stop showing it.
+    private func externalThreadMenu(_ session: SessionSummary) -> some View {
+        Menu {
+            if let path = session.workspacePath {
+                Button("Reveal Folder in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)])
+                }
+            }
+            Button("Remove from Notch") { externalAgents()?.remove(session.id) }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(T3.muted)
+                .frame(width: 28, height: 28)
+                .background(T3.fill, in: Circle())
+                .overlay(Circle().strokeBorder(T3.border, lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).clickableCursor()
+        .fixedSize()
+        .accessibilityLabel("Session options")
+        .help("Session options")
+    }
+
     private func threadMenu(_ session: SessionSummary) -> some View {
         Menu {
             Button("Rename…") {
@@ -1220,14 +1257,14 @@ struct NotchView: View {
                         request: request, action: mac,
                         sessionLine: request.subagentName.map { isThread ? "Subagent · \($0)" : "\(request.sessionName) · Subagent \($0)" }
                             ?? (isThread ? nil : request.sessionName),
-                        connected: connected,
+                        connected: connected || ExternalAgent.isExternal(request.id),
                         // The footer takes 0.6 of the content height; the rest of the card is about 150pt.
                         maxBlockHeight: layout.maxContentHeight * 0.6 - 150,
                         gate: $scriptGate,
                         deny: { respond(request, .declined) },
                         approve: { approveReviewed(request) }
                     )
-                    .disabled(!connected)
+                    .disabled(!connected && !ExternalAgent.isExternal(request.id))
                     .id(request.id)
                 } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -1269,7 +1306,7 @@ struct NotchView: View {
                         .disabled(!request.canApprove)
                     }
                 }
-                .disabled(!connected)
+                .disabled(!connected && !ExternalAgent.isExternal(request.id))
                 .padding(10)
                 .background(T3.warning.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(T3.warning.opacity(0.30), lineWidth: 1))
@@ -1288,7 +1325,7 @@ struct NotchView: View {
                     submit: { answerInput(request, $0) }, dismiss: { dismissInput(request) }
                 )
                 .id(request.id)
-                .disabled(!connected)
+                .disabled(!connected && !ExternalAgent.isExternal(request.id))
             }
         }
     }

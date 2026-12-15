@@ -354,6 +354,9 @@ public struct StateSnapshot: Sendable, Equatable {
     public var uiState: NotchUIState {
         if voiceCommand != nil { return .voice }
         if workspaceOpen || (showsSessions && isHovering) { return .sessionsPanel }
+        // An outside agent's hook is waiting whether or not the engine is up.
+        if pendingApprovals.contains(where: { ExternalAgent.isExternal($0.id) }) { return .needsApproval }
+        if pendingUserInputs.contains(where: { ExternalAgent.isExternal($0.id) }) { return .needsInput }
         switch connection {
         case .failed, .engineFailed: return .error
         case .disconnected, .engineStarting, .engineRestarting: return .disconnected
@@ -431,8 +434,8 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
     case .connectionChanged(let connection):
         next.connection = connection
         if connection != .connected {
-            next.pendingApprovals.removeAll()
-            next.pendingUserInputs.removeAll()
+            next.pendingApprovals.removeAll { !ExternalAgent.isExternal($0.id) }
+            next.pendingUserInputs.removeAll { !ExternalAgent.isExternal($0.id) }
             next.userInputError = nil
             next.completedSessionID = nil
             next.failedSessionID = nil
@@ -441,10 +444,11 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
         }
     case .sessionsResynced(let sessions):
         next.previousResolution.removeAll()
-        next.sessions = sessions
+        // The engine knows only its own sessions: outside agents stay as they are.
+        next.sessions = sessions + state.sessions.filter { ExternalAgent.isExternal($0.id) }
         followPromotion(&next)
-        next.pendingApprovals.removeAll()
-        next.pendingUserInputs.removeAll()
+        next.pendingApprovals.removeAll { !ExternalAgent.isExternal($0.id) }
+        next.pendingUserInputs.removeAll { !ExternalAgent.isExternal($0.id) }
         next.userInputError = nil
         next.completedSessionID = nil
         next.failedSessionID = nil
@@ -611,6 +615,9 @@ public func reduce(state: StateSnapshot, event: AppEvent) -> StateSnapshot {
     case .demoReset:
         next = StateSnapshot(isHovering: state.isHovering)
         next.voiceCommand = state.voiceCommand
+        next.sessions = state.sessions.filter { ExternalAgent.isExternal($0.id) }
+        next.pendingApprovals = state.pendingApprovals.filter { ExternalAgent.isExternal($0.id) }
+        next.pendingUserInputs = state.pendingUserInputs.filter { ExternalAgent.isExternal($0.id) }
     }
     return next
 }

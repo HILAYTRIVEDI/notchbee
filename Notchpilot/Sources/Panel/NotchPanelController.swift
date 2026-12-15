@@ -129,9 +129,12 @@ final class NotchPanelController {
     var backend: (any AgentBackend)? {
         didSet { submitting.removeAll() }
     }
+    /// Agents running outside the app. Their approvals and sessions are answered here, not by `backend`.
+    var externalAgents: ExternalAgentHub?
     private(set) lazy var resolver: ResolveCoordinator = {
         let coordinator = ResolveCoordinator(state: appState)
         coordinator.backend = { [weak self] in self?.backend }
+        coordinator.externalAgents = { [weak self] in self?.externalAgents }
         return coordinator
     }()
     private var choosingFolder = false
@@ -400,6 +403,7 @@ final class NotchPanelController {
                 answerInput: { [weak self] request, answers in self?.answer(request, answers: answers) },
                 dismissInput: { [weak self] request in self?.answer(request, answers: nil) },
                 backend: { [weak self] in self?.backend },
+                externalAgents: { [weak self] in self?.externalAgents },
                 collapse: { [weak self] in self?.collapse() },
                 endEditing: { [weak self] in self?.panel.endEditing() },
                 chooseFolder: { [weak self] in await self?.chooseFolder() },
@@ -709,6 +713,13 @@ final class NotchPanelController {
     }
 
     private func answer(_ request: UserInputRequest, answers: [String: UserInputAnswer]?) {
+        if ExternalAgent.isExternal(request.id) {
+            // An outside agent is waiting on the bridge, not on the engine.
+            guard let externalAgents, appState.panelSnapshot.pendingUserInputs.contains(request) else { return }
+            externalAgents.answer(request, answers: answers)
+            if answers != nil { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+            return
+        }
         guard let backend, appState.panelSnapshot.connection == .connected,
               appState.panelSnapshot.pendingUserInputs.contains(request),
               submitting.insert(request.id).inserted else { return }
@@ -734,6 +745,15 @@ final class NotchPanelController {
 
     @discardableResult
     private func respond(to request: ApprovalRequest, decision: ApprovalDecision, reviewedInCard: Bool = false) -> Bool {
+        if ExternalAgent.isExternal(request.id) {
+            // An outside agent's hook is waiting on the bridge: it does not need the engine.
+            guard let externalAgents, appState.panelSnapshot.pendingApprovals.contains(where: {
+                $0 == request && (decision != .accepted || $0.permitsApproval(reviewedInCard: reviewedInCard))
+            }) else { return false }
+            externalAgents.respond(to: request, decision: decision)
+            if decision == .accepted { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+            return true
+        }
         guard let backend, appState.panelSnapshot.connection == .connected,
               appState.panelSnapshot.pendingApprovals.contains(where: {
                   $0 == request && (decision != .accepted || $0.permitsApproval(reviewedInCard: reviewedInCard))
