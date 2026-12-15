@@ -45,8 +45,8 @@ struct HookTranslatorTests {
         #expect(HookTranslator.signal(source: "cursor", payload: hook("Stop")) == nil)
         #expect(HookTranslator.signal(source: "claude-code", payload: .object(["hook_event_name": "Stop"])) == nil)
         #expect(HookTranslator.signal(source: "claude-code",
-                                      payload: hook("Notification", ["notification_type": "idle_prompt",
-                                                                     "message": "Waiting"])) == nil)
+                                      payload: hook("Notification", ["notification_type": "permission_prompt",
+                                                                     "message": "Needs permission"])) == nil)
         #expect(HookTranslator.signal(source: "claude-code", payload: hook("PreCompact")) == nil)
     }
 }
@@ -80,6 +80,42 @@ struct ExternalAgentTrackerTests {
         #expect(session.entries[1].detail?.endTimestamp != nil)
         guard case .sessionUpdated(let done) = finished.first else { Issue.record("no row"); return }
         #expect(done.status == .completed)
+    }
+
+    @Test func anIdlePromptEndsATurnThatNeverStopped() throws {
+        // Pressing Esc in Claude Code interrupts the turn without a Stop hook; the idle prompt comes later.
+        let idle = try #require(HookTranslator.signal(source: "claude-code",
+                                                      payload: hook("Notification", ["notification_type": "idle_prompt",
+                                                                                     "message": "Claude is waiting for your input"])))
+        #expect(idle.event == .waitingForUser)
+
+        var tracker = ExternalAgentTracker()
+        _ = tracker.apply(signal(.prompt("Refactor the parser")))
+        let call = ExternalToolCall(name: "Bash", subject: "npm test", fullInput: "npm test")
+        _ = tracker.apply(signal(.toolStarted(call)))
+        _ = tracker.apply(signal(.waitingForUser))
+        let session = try #require(tracker.sessions["ext:claude-code:s1"])
+        #expect(session.summary.status == .completed)
+        #expect(session.openTools.isEmpty)
+        #expect(session.entries.map(\.kind) == [.user, .tool])
+    }
+
+    @Test func anIdlePromptLeavesAWaitingApprovalAlone() throws {
+        var tracker = ExternalAgentTracker()
+        _ = tracker.apply(signal(.prompt("Clear the build")))
+        _ = tracker.setPendingRequest(.init(id: "r1", kind: "approval", isApproval: true), for: "ext:claude-code:s1")
+        _ = tracker.apply(signal(.waitingForUser))
+        #expect(tracker.sessions["ext:claude-code:s1"]?.summary.status == .running)
+    }
+
+    @Test func aStatusLineDoesNotRestartAFinishedTurn() throws {
+        var tracker = ExternalAgentTracker()
+        _ = tracker.apply(signal(.prompt("Ship it")))
+        _ = tracker.apply(signal(.stopped(lastMessage: "Shipped.")))
+        _ = tracker.apply(signal(.status("Deploy finished")))
+        let session = try #require(tracker.sessions["ext:claude-code:s1"])
+        #expect(session.summary.status == .completed)
+        #expect(session.entries.last?.kind == .activity)
     }
 
     @Test func aHelperStoppingDoesNotFinishTheSession() throws {
