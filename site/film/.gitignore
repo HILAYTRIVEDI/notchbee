@@ -3,3 +3,5 @@ out/*
 !out/still-*.png
 public/music.mp3
 public/screen.mp4
+# Built by scripts/render-launch.mjs
+public/launch/

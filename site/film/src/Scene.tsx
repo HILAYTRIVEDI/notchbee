@@ -8,13 +8,13 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { useCurrentFrame, useVideoConfig } from "remotion";
 import { MacBook } from "./three/MacBook";
 import { Studio } from "./three/Studio";
-import { poseAt } from "./three/cameraPath";
+import { KEYS, poseAt, type Key } from "./three/cameraPath";
 
-const CameraRig = () => {
+const CameraRig = ({ keys }: { keys: Key[] }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
-  const pose = poseAt(frame / fps);
+  const pose = poseAt(frame / fps, keys);
   useLayoutEffect(() => {
     camera.position.copy(pose.position);
     camera.up.set(0, 1, 0);
@@ -29,11 +29,11 @@ const CameraRig = () => {
 };
 
 /** Multisampled render, then a bokeh depth-of-field pass focused on the point the camera is looking at. */
-const DepthOfField = () => {
+const DepthOfField = ({ keys }: { keys: Key[] }) => {
   const { gl, scene, camera, size } = useThree();
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const pose = poseAt(frame / fps);
+  const pose = poseAt(frame / fps, keys);
   const { composer, bokeh } = useMemo(() => {
     const target = new THREE.WebGLRenderTarget(size.width * 2, size.height * 2, { samples: 8, type: THREE.HalfFloatType });
     const composer = new EffectComposer(gl, target);
@@ -57,11 +57,11 @@ const DepthOfField = () => {
   return null;
 };
 
-export const Scene = ({ screen, dof = true }: { screen: THREE.Texture | null; dof?: boolean }) => (
+export const Scene = ({ screen, dof = true, keys = KEYS }: { screen: THREE.Texture | null; dof?: boolean; keys?: Key[] }) => (
   <>
-    <CameraRig />
+    <CameraRig keys={keys} />
     <Studio />
     <MacBook screen={screen} />
-    {dof ? <DepthOfField /> : null}
+    {dof ? <DepthOfField keys={keys} /> : null}
   </>
 );
