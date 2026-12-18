@@ -7,7 +7,7 @@ import { WhatsNew } from "@/components/site/whats-new";
 import { hasMedia, mediaAvailability } from "@/lib/media";
 
 // Recordings that another job is still making. Each one swaps in by itself once both of its files exist.
-const PENDING = ["attachments", "notification", "usage"].flatMap((name) => [`${name}.mp4`, `${name}.jpg`]);
+const PENDING = ["attachments", "notification", "usage", "voice"].flatMap((name) => [`${name}.mp4`, `${name}.jpg`]);
 
 export default function Home() {
   // The 1.3.0 launch video leads; the older films stand in if its files are missing.

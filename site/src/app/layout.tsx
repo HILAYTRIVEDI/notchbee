@@ -19,9 +19,9 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-const TITLE = "Notchbee: your coding agents, in the notch";
+const TITLE = "Notchbee: run five coding agents without babysitting them";
 const DESCRIPTION =
-  "Run Claude and Codex sessions from your MacBook's notch. Notchbee 1.3.0 brings in the agents you run in your terminal, lets any MCP agent ask you questions in the notch, and groups sessions under your own tags.";
+  "Notchbee lives in your MacBook's notch and keeps parallel Claude, Codex and terminal agents moving. See which agent is waiting and what it wants, approve with one key, or tell a specific agent what to do by voice. Free and open source.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

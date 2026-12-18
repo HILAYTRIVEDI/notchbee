@@ -9,8 +9,8 @@ import { LaunchVideo, type Film } from "./launch-video";
 import { DOWNLOAD_URL, GITHUB_URL, PRODUCT_HUNT_URL, VERSION } from "./site-links";
 
 const LINES: { word: string; accent?: boolean }[][] = [
-  [{ word: "Your" }, { word: "coding" }, { word: "agents," }],
-  [{ word: "living" }, { word: "in", accent: true }, { word: "the", accent: true }, { word: "notch.", accent: true }],
+  [{ word: "Run" }, { word: "five" }, { word: "agents." }],
+  [{ word: "Babysit", accent: true }, { word: "none.", accent: true }],
 ];
 
 export function Hero({ film }: { film: Film }) {
@@ -56,8 +56,8 @@ export function Hero({ film }: { film: Film }) {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.85 }}
         >
-          Run Claude and Codex sessions from your MacBook’s notch, or bring the ones in your terminal. It glows while
-          they work, asks when they need you, and turns green when they’re done.
+          Notchbee puts every Claude, Codex and terminal agent in your MacBook’s notch. See which one is stuck and the
+          exact command it wants to run, approve it with ⌘↵, or hold a key and tell that agent what to do.
         </motion.p>
 
         <motion.div

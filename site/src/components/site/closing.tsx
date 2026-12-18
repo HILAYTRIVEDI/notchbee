@@ -5,7 +5,7 @@ import { Accent } from "./accent";
 import { AppleMark, GitHubMark, NotchMark } from "./icons";
 import { DOCS_URL, DOWNLOAD_URL, GITHUB_URL, RELEASE_URL, VERSION } from "./site-links";
 
-const FACTS = ["macOS 26 on Apple Silicon", "Codex, Claude, Cursor and more", "Dictation stays on your Mac", "Open source"];
+const FACTS = ["macOS 26 on Apple Silicon", "Codex, Claude, Cursor and terminal agents", "Voice stays on your Mac", "Open source"];
 
 export function Closing() {
   return (
@@ -16,7 +16,7 @@ export function Closing() {
           className="pointer-events-none absolute -top-px left-1/2 h-11 w-[36%] min-w-52 -translate-x-1/2 rounded-b-[22px] bg-notch shadow-[0_8px_30px_-6px_var(--done)] ring-[1.5px] ring-done/60"
         />
         <h2 className="mx-auto max-w-3xl font-heading text-[clamp(2.3rem,5.2vw,4rem)] leading-[0.98] font-semibold tracking-[-0.05em] text-ink">
-          Put your agents <Accent>where you already look.</Accent>
+          Run more agents. <Accent>Wait on fewer.</Accent>
         </h2>
         <p className="mx-auto mt-5 max-w-xl text-[17px] leading-relaxed tracking-[-0.01em] text-slate">
           Notchbee is free and open source. Download the latest release, read the code, file an issue or send a pull

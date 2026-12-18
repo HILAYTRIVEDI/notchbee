@@ -14,6 +14,8 @@ type Feature = {
   video: { src: string; poster: string; label: string; aspect: number; notch?: NotchBox; focus?: Focus };
   /** A screenshot shown until `video` has been recorded. Once both of its files exist, the video takes over. */
   still?: { src: string; alt: string };
+  /** A drawn stand-in, for a feature with no screenshot yet. The video replaces it the same way. */
+  mock?: "voice";
 };
 
 // Recordings are 2x screen captures taken from the top of the screen; the notch is 179 × 32 pt with its left edge at x = 645.5 pt.
@@ -25,6 +27,100 @@ const notch = (regionLeft: number, regionWidth: number, regionHeight: number): N
 const media = (name: string) => ({ src: `/media/${name}.mp4`, poster: `/media/${name}.jpg` });
 
 const FEATURES: Feature[] = [
+  {
+    id: "agents",
+    title: ["Run agents in parallel, ", "talk to each one."],
+    body: "Ask for a team and every helper becomes its own session, with a live status chip in the thread. Open any of them to watch it work or send it a follow-up, even after it has finished.",
+    video: {
+      ...media("agents"),
+      label: "A thread splits a mobile layout check across three agents, then one agent opens as its own session with a follow-up typed in.",
+      aspect: 1038 / 1264,
+    },
+  },
+  {
+    id: "attention",
+    title: ["It taps you ", "on the shoulder."],
+    body: "When an agent wants approval or has a question, the notch drops down to say so, then keeps a marker lit until you’ve answered.",
+    video: {
+      ...media("attention"),
+      label: "The notch drops down with “Claude needs input”, then keeps a yellow marker.",
+      aspect: 1240 / 300,
+      notch: notch(425, 620, 150),
+      focus: { x: 0.17, y: 0, w: 0.66, h: 0.56, caption: "Claude needs input" },
+    },
+  },
+  {
+    id: "approve",
+    title: ["Approve commands ", "without switching apps."],
+    body: "See the exact command an agent wants to run and which session is asking. When several are waiting, each gets its own card: approve with ⌘↵ or deny, and that agent picks up the moment you decide.",
+    video: {
+      ...media("approval"),
+      label: "A shell command waits for approval with Deny and Approve buttons.",
+      aspect: 1240 / 1200,
+      notch: notch(425, 620, 600),
+      focus: { x: 0.1, y: 0.19, w: 0.8, h: 0.19, caption: "Approve ⌘↵ or deny" },
+    },
+  },
+  {
+    id: "voice",
+    title: ["Tell one agent what to do, ", "out loud."],
+    body: "Hold ⌃⌥⌘V and say “Tell auth refactor to use pnpm.” Notchbee matches the name to the right session, shows you the words and where they’re going, and sends when you say so. Speech is transcribed on your Mac.",
+    mock: "voice",
+    video: {
+      ...media("voice"),
+      label: "Holding the voice shortcut: “Tell auth refactor to use pnpm” is routed to the Auth refactor session and waits for Send.",
+      aspect: 1240 / 760,
+      notch: notch(425, 620, 380),
+    },
+  },
+  {
+    id: "answer",
+    title: ["Answer questions ", "without losing focus."],
+    body: "Multiple-choice questions arrive as options you can click or pick with a number key. Optional ones can be skipped.",
+    video: {
+      ...media("question"),
+      label: "A question card asks which database to target, with three options.",
+      aspect: 1240 / 1360,
+      notch: notch(425, 620, 680),
+      focus: { x: 0.1, y: 0.3, w: 0.8, h: 0.34, caption: "Pick an option and carry on" },
+    },
+  },
+  {
+    id: "glance",
+    title: ["Hover to see ", "every session."],
+    body: "Point at the notch to see what’s running, what’s waiting and what’s finished. The session that needs you is always first. Once open, the notch stays put until you click outside it, press the chevron or hit Esc.",
+    video: {
+      ...media("hover"),
+      label: "Hovering the notch opens a list of sessions with All sessions and New buttons.",
+      aspect: 1200 / 520,
+      notch: notch(435, 600, 260),
+      focus: { x: 0.52, y: 0.65, w: 0.32, h: 0.18, caption: "All sessions, one hover" },
+    },
+  },
+  {
+    id: "find",
+    title: ["Find any session ", "in a second."],
+    body: "Search by title, project, branch or provider, switch between active and archived, and resolve finished work with one click.",
+    video: {
+      ...media("sessions"),
+      label: "The sessions list with search, Active, Archived and All filters, and four sessions.",
+      aspect: 1240 / 1120,
+      notch: notch(425, 620, 560),
+      focus: { x: 0.1, y: 0.13, w: 0.8, h: 0.11, caption: "Search, filter, resolve" },
+    },
+  },
+  {
+    id: "done",
+    title: ["It turns green ", "when the work is done."],
+    body: "The edge glows green and a card shows what finished and which agent finished it. One click on View takes you to the result.",
+    video: {
+      ...media("done"),
+      label: "A green-edged card says “Frontend build, Claude finished” with a View button.",
+      aspect: 1200 / 280,
+      notch: notch(435, 600, 140),
+      focus: { x: 0.66, y: 0.28, w: 0.22, h: 0.4, caption: "View the result" },
+    },
+  },
   {
     id: "start",
     title: ["Start a session ", "in seconds."],
@@ -50,52 +146,6 @@ const FEATURES: Feature[] = [
     },
   },
   {
-    id: "agents",
-    title: ["Run agents in parallel, ", "talk to each one."],
-    body: "Ask for a team and every helper becomes its own session, with a live status chip in the thread. Open any of them to watch it work or send it a follow-up, even after it has finished.",
-    video: {
-      ...media("agents"),
-      label: "A thread splits a mobile layout check across three agents, then one agent opens as its own session with a follow-up typed in.",
-      aspect: 1038 / 1264,
-    },
-  },
-  {
-    id: "glow",
-    title: ["It glows while ", "your agents work."],
-    body: "A comet of light runs along the edge of the notch for as long as a session is running. No spinner, no extra window. Just a glance at the top of your screen.",
-    video: {
-      ...media("glow"),
-      label: "Light sweeps along the edge of the notch while a session runs.",
-      aspect: 1200 / 260,
-      notch: notch(435, 600, 130),
-      focus: { x: 0.27, y: 0, w: 0.46, h: 0.55, caption: "Running, at a glance" },
-    },
-  },
-  {
-    id: "attention",
-    title: ["It taps you ", "on the shoulder."],
-    body: "When an agent wants approval or has a question, the notch drops down to say so, then keeps a marker lit until you’ve answered.",
-    video: {
-      ...media("attention"),
-      label: "The notch drops down with “Claude needs input”, then keeps a yellow marker.",
-      aspect: 1240 / 300,
-      notch: notch(425, 620, 150),
-      focus: { x: 0.17, y: 0, w: 0.66, h: 0.56, caption: "Claude needs input" },
-    },
-  },
-  {
-    id: "approve",
-    title: ["Approve commands ", "without switching apps."],
-    body: "See the exact command an agent wants to run, then approve it with ⌘↵ or deny it. The session picks up the moment you decide.",
-    video: {
-      ...media("approval"),
-      label: "A shell command waits for approval with Deny and Approve buttons.",
-      aspect: 1240 / 1200,
-      notch: notch(425, 620, 600),
-      focus: { x: 0.1, y: 0.19, w: 0.8, h: 0.19, caption: "Approve ⌘↵ or deny" },
-    },
-  },
-  {
     id: "mac",
     title: ["Let agents act on your Mac, ", "with your say-so."],
     body: "Agents can ask to open apps and links, draft an email in Gmail or Mail, use the clipboard, reveal files in Finder, control music or run the Shortcuts you allow. The card shows exactly what will run, and nothing happens until you approve it. Every time.",
@@ -103,30 +153,6 @@ const FEATURES: Feature[] = [
       ...media("mac-actions"),
       label: "A Mac action card asks to open a Gmail compose link to draft a summary email, with Deny and Approve buttons.",
       aspect: 1038 / 1264,
-    },
-  },
-  {
-    id: "answer",
-    title: ["Answer questions ", "without losing focus."],
-    body: "Multiple-choice questions arrive as options you can click or pick with a number key. Optional ones can be skipped.",
-    video: {
-      ...media("question"),
-      label: "A question card asks which database to target, with three options.",
-      aspect: 1240 / 1360,
-      notch: notch(425, 620, 680),
-      focus: { x: 0.1, y: 0.3, w: 0.8, h: 0.34, caption: "Pick an option and carry on" },
-    },
-  },
-  {
-    id: "done",
-    title: ["It turns green ", "when the work is done."],
-    body: "The edge glows green and a card shows what finished and which agent finished it. One click on View takes you to the result.",
-    video: {
-      ...media("done"),
-      label: "A green-edged card says “Frontend build, Claude finished” with a View button.",
-      aspect: 1200 / 280,
-      notch: notch(435, 600, 140),
-      focus: { x: 0.66, y: 0.28, w: 0.22, h: 0.4, caption: "View the result" },
     },
   },
   {
@@ -165,15 +191,15 @@ const FEATURES: Feature[] = [
     },
   },
   {
-    id: "glance",
-    title: ["Hover to see ", "every session."],
-    body: "Point at the notch to see what’s running, what’s waiting and what’s finished. The session that needs you is always first. Once open, the notch stays put until you click outside it, press the chevron or hit Esc.",
+    id: "glow",
+    title: ["It glows while ", "your agents work."],
+    body: "A comet of light runs along the edge of the notch for as long as a session is running. No spinner, no extra window. Just a glance at the top of your screen.",
     video: {
-      ...media("hover"),
-      label: "Hovering the notch opens a list of sessions with All sessions and New buttons.",
-      aspect: 1200 / 520,
-      notch: notch(435, 600, 260),
-      focus: { x: 0.52, y: 0.65, w: 0.32, h: 0.18, caption: "All sessions, one hover" },
+      ...media("glow"),
+      label: "Light sweeps along the edge of the notch while a session runs.",
+      aspect: 1200 / 260,
+      notch: notch(435, 600, 130),
+      focus: { x: 0.27, y: 0, w: 0.46, h: 0.55, caption: "Running, at a glance" },
     },
   },
   {
@@ -186,18 +212,6 @@ const FEATURES: Feature[] = [
       label: "Pills for Claude at 73% and Codex at 48% in the notch; hovering shows Session and Weekly bars with reset times.",
       aspect: 1240 / 760,
       notch: notch(425, 620, 380),
-    },
-  },
-  {
-    id: "find",
-    title: ["Find any session ", "in a second."],
-    body: "Search by title, project, branch or provider, switch between active and archived, and resolve finished work with one click.",
-    video: {
-      ...media("sessions"),
-      label: "The sessions list with search, Active, Archived and All filters, and four sessions.",
-      aspect: 1240 / 1120,
-      notch: notch(425, 620, 560),
-      focus: { x: 0.1, y: 0.13, w: 0.8, h: 0.11, caption: "Search, filter, resolve" },
     },
   },
 ];
@@ -218,10 +232,11 @@ export function Features({ available }: { available: MediaAvailability }) {
     <section id="how" className="px-5 pt-20 pb-28 sm:pt-28">
       <motion.div {...rise()} className="mx-auto max-w-3xl text-center">
         <h2 className="font-heading text-[clamp(2.2rem,5vw,3.9rem)] leading-[0.98] font-semibold tracking-[-0.045em] text-ink">
-          From the first prompt <Accent>to the pull request.</Accent>
+          Stop being <Accent>your agents’ bottleneck.</Accent>
         </h2>
         <p className="mx-auto mt-5 max-w-xl text-[17px] leading-relaxed tracking-[-0.01em] text-slate">
-          Everything here happens in the notch, without leaving the app you’re working in.
+          Every agent stalls on an approval or a question sooner or later. Notchbee shows you which one, what it
+          needs and lets you answer from the notch, without leaving the app you’re working in.
         </p>
       </motion.div>
 
@@ -250,7 +265,9 @@ export function Features({ available }: { available: MediaAvailability }) {
                 {...rise(0.1)}
                 className={cn("w-full", flipped && "lg:order-1", tall && "mx-auto max-w-[460px]")}
               >
-                {feature.still && !recorded ? (
+                {feature.mock === "voice" && !recorded ? (
+                  <VoiceMock />
+                ) : feature.still && !recorded ? (
                   <NotchStill src={feature.still.src} alt={feature.still.alt} aspect={feature.video.aspect} />
                 ) : (
                   <NotchVideo {...feature.video} />
@@ -261,5 +278,43 @@ export function Features({ available }: { available: MediaAvailability }) {
         })}
       </div>
     </section>
+  );
+}
+
+/** The voice command card, drawn to match the app's own, until a recording of it exists. */
+function VoiceMock() {
+  return (
+    <figure
+      aria-label="Voice command: “Tell auth refactor to use pnpm” is routed to the Auth refactor session and waits for Send."
+      className="relative rounded-[22px] bg-[#0d0e12] p-[5px] shadow-[0_1px_0_0_rgba(255,255,255,0.08)_inset,0_40px_80px_-40px_rgba(10,12,20,0.55),0_12px_30px_-18px_rgba(10,12,20,0.4)]"
+    >
+      <div aria-hidden className="relative overflow-hidden rounded-[17px] bg-black px-6 pt-14 pb-8 sm:px-10">
+        <div className="absolute top-0 left-1/2 h-8 w-44 -translate-x-1/2 rounded-b-[14px] bg-notch ring-1 ring-comet-a/50 shadow-[0_6px_24px_-6px_var(--comet-a)]" />
+        <div className="flex items-center justify-center gap-1.5 text-[12px] text-white/55">
+          <span>Hold</span>
+          {["⌃", "⌥", "⌘", "V"].map((key) => (
+            <kbd key={key} className="min-w-6 rounded-md border border-white/15 bg-white/[0.06] px-1.5 py-0.5 text-center font-sans text-white/85">
+              {key}
+            </kbd>
+          ))}
+        </div>
+        <div className="mt-6 rounded-xl border border-white/10 bg-white/[0.04] p-4">
+          <p className="text-[15px] leading-snug tracking-[-0.01em] text-white">
+            <span className="text-white/45">Tell auth refactor </span>to use pnpm instead of npm.
+          </p>
+          <div className="mt-4 flex items-center justify-between gap-3">
+            <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-white/60">
+              <span className="text-comet-a">↪</span>
+              <span className="truncate">Auth refactor</span>
+            </span>
+            <span className="flex shrink-0 gap-2 text-[12.5px]">
+              <span className="rounded-md border border-white/15 px-2.5 py-1 text-white/75">Edit</span>
+              <span className="rounded-md bg-comet-a px-2.5 py-1 font-medium text-white">Send</span>
+            </span>
+          </div>
+        </div>
+        <p className="mt-4 text-center text-[12px] text-white/40">Transcribed on your Mac</p>
+      </div>
+    </figure>
   );
 }
