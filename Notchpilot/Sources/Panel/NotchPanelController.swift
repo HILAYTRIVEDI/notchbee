@@ -148,6 +148,8 @@ final class NotchPanelController {
     let presentation = NotchPresentation()
     /// The user's session tags, shared with Settings.
     let tags = SessionTagsModel()
+    /// The user's "Always allow" rules, shared with Settings.
+    let approvalRules = ApprovalRulesModel()
     private var visiblePath: CGPath?
     private var effect: NSVisualEffectView?
     private let effectMask = CAShapeLayer()
@@ -416,7 +418,8 @@ final class NotchPanelController {
                 retryConnection: { [weak self] in self?.retryConnection() },
                 showEngineLogs: { [weak self] in self?.showEngineLogs() },
                 resolver: resolver,
-                tags: tags
+                tags: tags,
+                rules: approvalRules
             )
             let hostingView = NotchHostingView(rootView: view)
             hostingView.sizingOptions = []
@@ -511,6 +514,16 @@ final class NotchPanelController {
     }
 
     func isResponding(to id: String?) -> Bool { id.map(submitting.contains) ?? false }
+
+    /// Approves a new request that one of the user's "Always allow" rules covers. Returns false, and leaves the
+    /// request to be asked as usual, when no rule matches or it can't be sent. Mac actions and risky requests
+    /// never match a rule.
+    func approveByRule(_ request: ApprovalRequest) -> Bool {
+        let sessions = appState.panelSnapshot.sessions
+        guard request.canApproveOutsideNotch, ApprovalRisk.classify(request).map({ $0 != .risky }) == true,
+              approvalRules.rule(for: request, in: sessions) != nil else { return false }
+        return respond(to: request, decision: .accepted, byRule: true)
+    }
 
     func respondToNotification(requestID: String, threadID: String, decision: ApprovalDecision) -> Bool {
         guard let request = appState.panelSnapshot.pendingApprovals.first(where: {
@@ -748,14 +761,21 @@ final class NotchPanelController {
     }
 
     @discardableResult
-    private func respond(to request: ApprovalRequest, decision: ApprovalDecision, reviewedInCard: Bool = false) -> Bool {
+    private func respond(to request: ApprovalRequest, decision: ApprovalDecision, reviewedInCard: Bool = false,
+                         byRule: Bool = false) -> Bool {
+        // Count approvals made by hand: the same one again and again is what earns an "Always allow" offer.
+        let sessions = appState.panelSnapshot.sessions
+        let record = { [approvalRules] in
+            if decision == .accepted, !byRule { approvalRules.recordApproval(of: request, in: sessions) }
+        }
         if ExternalAgent.isExternal(request.id) {
             // An outside agent's hook is waiting on the bridge: it does not need the engine.
             guard let externalAgents, appState.panelSnapshot.pendingApprovals.contains(where: {
                 $0 == request && (decision != .accepted || $0.permitsApproval(reviewedInCard: reviewedInCard))
             }) else { return false }
             externalAgents.respond(to: request, decision: decision)
-            if decision == .accepted { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+            record()
+            if decision == .accepted, !byRule { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
             return true
         }
         guard let backend, appState.panelSnapshot.connection == .connected,
@@ -771,7 +791,8 @@ final class NotchPanelController {
                 switch decision {
                 case .accepted:
                     try await backend.approve(requestId: request.id, threadId: request.threadId, reviewedInCard: reviewedInCard)
-                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                    record()
+                    if !byRule { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
                 case .declined: try await backend.deny(requestId: request.id, threadId: request.threadId)
                 }
             } catch {

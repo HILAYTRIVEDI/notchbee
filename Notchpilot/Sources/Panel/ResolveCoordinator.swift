@@ -113,7 +113,7 @@ struct ResolveToastView: View {
         HStack(spacing: 10) {
             Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .foregroundStyle(toast.isError ? T3.error : T3.success)
-                .symbolEffect(.drawOn, options: .nonRepeating, isActive: !reduceMotion && !toast.isError)
+                .drawOnEffect(isActive: !reduceMotion && !toast.isError)
             Text(verbatim: toast.message).lineLimit(2).font(.system(size: T3.small, weight: .medium))
             if toast.undoable {
                 Button("Undo", action: undo)

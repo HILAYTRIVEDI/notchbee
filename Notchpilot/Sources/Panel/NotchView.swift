@@ -29,6 +29,7 @@ struct NotchView: View {
     let showEngineLogs: () -> Void
     let resolver: ResolveCoordinator
     let tags: SessionTagsModel
+    let rules: ApprovalRulesModel
 
     #if DEBUG
     @AppStorage("backendMode") private var backendMode = "Live"
@@ -1426,6 +1427,7 @@ struct NotchView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "shield.lefthalf.filled").foregroundStyle(T3.warning)
                         Text("\(request.toolName) approval").font(.system(size: T3.small + 0.5, weight: .semibold))
+                        if let risk = ApprovalRisk.classify(request) { RiskChip(risk: risk) }
                         Spacer(minLength: 4)
                         if let subagent = request.subagentName {
                             Text(verbatim: isThread ? "Subagent · \(subagent)" : "\(request.sessionName) · Subagent \(subagent)")
@@ -1434,6 +1436,12 @@ struct NotchView: View {
                             Text(verbatim: request.sessionName).font(.system(size: T3.caption)).foregroundStyle(T3.muted)
                                 .lineLimit(1)
                         }
+                    }
+                    if !isThread, let location = request.session(in: snapshot.sessions)?.locationLabel {
+                        Label(location, systemImage: "arrow.triangle.branch")
+                            .font(.system(size: T3.caption)).foregroundStyle(T3.muted)
+                            .lineLimit(1).truncationMode(.middle)
+                            .help(location)
                     }
                     if !request.command.isEmpty {
                         Text(verbatim: request.command)
@@ -1450,6 +1458,18 @@ struct NotchView: View {
                             .foregroundStyle(T3.muted).lineLimit(2).help(context)
                     }
                     HStack(spacing: 8) {
+                        if request.canApprove, rules.suggestsRule(for: request, in: snapshot.sessions),
+                           let folder = ApprovalRulesModel.folder(for: request, in: snapshot.sessions) {
+                            Button {
+                                rules.allow(request, in: snapshot.sessions)
+                                respond(request, .accepted)
+                            } label: {
+                                Text("Always allow in \(URL(filePath: folder).lastPathComponent)").lineLimit(1)
+                            }
+                            .buttonStyle(.borderless).clickableCursor()
+                            .font(.system(size: T3.caption, weight: .medium))
+                            .help("Approve this, and approve this exact command in this folder from now on. Manage rules in Settings → Approval rules.")
+                        }
                         Spacer(minLength: 0)
                         Button("Deny") { respond(request, .declined) }
                             .buttonStyle(.bordered).clickableCursor()
@@ -2334,6 +2354,37 @@ private struct SubagentFallback: View {
             waited = false
             try? await Task.sleep(for: .seconds(3))
             waited = true
+        }
+    }
+}
+
+/// Notchbee's own read of a request: advice for the reader, never a decision.
+private struct RiskChip: View {
+    let risk: ApprovalRisk
+
+    var body: some View {
+        Text(risk.label)
+            .font(.system(size: T3.caption - 0.5, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6).padding(.vertical, 1.5)
+            .background(color.opacity(0.14), in: Capsule())
+            .help(help)
+            .accessibilityLabel("Risk: \(risk.label)")
+    }
+
+    private var color: Color {
+        switch risk {
+        case .safe: T3.success
+        case .review: T3.muted
+        case .risky: T3.error
+        }
+    }
+
+    private var help: String {
+        switch risk {
+        case .safe: "Reads, searches, or runs tests, lint or a build."
+        case .review: "Changes files, installs, commits, or does something Notchbee doesn't recognise."
+        case .risky: "Deletes, force-pushes, resets, runs as root or touches a database. Read it closely. It can never be always allowed."
         }
     }
 }

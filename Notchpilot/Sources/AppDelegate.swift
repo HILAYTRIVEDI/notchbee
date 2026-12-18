@@ -185,6 +185,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             appState.apply(.selectPanelTab(tab))
         }
         #endif
+        // A request one of the user's "Always allow" rules covers is approved without a card, banner or sound.
+        // A request can arrive first without its command and again once the command is known: check each change.
+        if case .approvalRequested(let request) = event,
+           previous.pendingApprovals.first(where: { $0.id == request.id }) != request,
+           notchController.approveByRule(request) { return }
         let current = appState.panelSnapshot
         if notchController.isShown {
             notchController.presentation.receive(event, previous: previous, current: current)
@@ -319,7 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 finish: { UserDefaults.standard.set(true, forKey: "onboardingCompleted") },
                 showEngineLogs: { [weak self] in self?.showEngineLogs() },
                 usage: usage, initialSection: section, externalAgents: externalAgents,
-                tags: notchController.tags,
+                tags: notchController.tags, rules: notchController.approvalRules,
                 sendTestNotification: { [weak self] in await self?.notifications.sendTestApproval() ?? .failed }
             ))
             settingsWindow = window

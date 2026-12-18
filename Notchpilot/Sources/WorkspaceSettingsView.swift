@@ -14,6 +14,7 @@ struct WorkspaceSettingsView: View {
     var showEngineLogs: () -> Void = {}
     let externalAgents: ExternalAgentHub?
     let tags: SessionTagsModel?
+    let rules: ApprovalRulesModel?
     @State private var step = 0
     @State private var section = "Providers"
     @State private var message = ""
@@ -29,10 +30,11 @@ struct WorkspaceSettingsView: View {
     init(state: AppState, backend: @escaping () -> (any SettingsBackend)?, speech: ParakeetTranscriber, onboarding: Bool,
          finish: @escaping () -> Void, showEngineLogs: @escaping () -> Void = {},
          usage: UsageModel, initialSection: String? = nil, externalAgents: ExternalAgentHub? = nil,
-         tags: SessionTagsModel? = nil,
+         tags: SessionTagsModel? = nil, rules: ApprovalRulesModel? = nil,
          sendTestNotification: @escaping () async -> SystemNotifications.TestResult) {
         self.externalAgents = externalAgents
         self.tags = tags
+        self.rules = rules
         self.state = state
         self.backend = backend
         self.speech = speech
@@ -56,7 +58,8 @@ struct WorkspaceSettingsView: View {
                                            ("Notifications", "bell"), ("Shortcuts", "command")]),
         .init(title: "Agents", items: [("Providers", "cpu"), ("Usage", "gauge.with.dots.needle.50percent"),
                                        ("Models & defaults", "slider.horizontal.3"), ("Threads", "bubble.left.and.text.bubble.right"),
-                                       ("Tags", "tag"), ("Actions", "bolt.shield"), ("Outside agents", "terminal")]),
+                                       ("Tags", "tag"), ("Approval rules", "checkmark.shield"), ("Actions", "bolt.shield"),
+                                       ("Outside agents", "terminal")]),
         .init(title: "Workspace", items: [("Projects", "folder"), ("Git & worktrees", "arrow.triangle.branch"),
                                           ("Dictation", "mic")]),
         .init(title: "System", items: [("Engine & About", "info.circle")])
@@ -208,6 +211,7 @@ struct WorkspaceSettingsView: View {
         case "Actions": ActionsSettingsPage(model: serverModel)
         case "Outside agents": OutsideAgentsPage(hub: externalAgents)
         case "Tags": TagsSettingsPage(tags: tags ?? SessionTagsModel(url: nil), sessions: state.panelSnapshot.sessions)
+        case "Approval rules": ApprovalRulesPage(rules: rules ?? ApprovalRulesModel(url: nil))
         case "Git & worktrees": GitSettingsPage(model: serverModel)
         case "Projects": projectsPage
         case "Dictation": dictationPage

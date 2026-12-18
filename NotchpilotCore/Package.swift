@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "NotchpilotCore",
-    platforms: [.macOS(.v26), .iOS(.v26)],
+    platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
         .library(name: "NotchpilotCore", targets: ["NotchpilotCore"]),
         .library(name: "NotchbeeBridge", targets: ["NotchbeeBridge"]),

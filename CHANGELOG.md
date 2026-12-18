@@ -2,6 +2,19 @@
 
 Notable changes to Notchbee. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- Approval cards show where the agent is working: the repository, branch and, for a linked git worktree, its name, so two checkouts of one repository can be told apart. Terminal agents get this too, read from the folder's `.git` without running git.
+- Risk tags on approval cards: **Safe** for reads, searches and test, lint or build runs, **Review** for anything that changes files, installs or commits, and **Risky** for deletes, force-pushes, hard resets, `sudo`, piping a download into a shell and database changes. Notchbee works this out on your Mac from the tool and the command. The tag is advice and approves nothing.
+- "Always allow" rules. After you approve the same command in the same folder twice, its card offers **Always allow in <folder>**. From then on Notchbee approves that exact command, for that tool, in that folder, without asking. Risky commands and Mac actions never get a rule.
+- **Settings → Approval rules** lists your rules and removes them. Rules are saved on your Mac in `approval-rules.json`.
+
+### Changed
+
+- Notchbee now runs on macOS 15 Sequoia and later, down from macOS 26. On macOS 15, dictation uses the on-device Parakeet model without the Apple Speech fallback, and the resolve toast's checkmark doesn't animate.
+
 ## 1.3.0 — 2026-12-15
 
 ### Added

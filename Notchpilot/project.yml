@@ -2,7 +2,7 @@ name: Notchpilot
 options:
   bundleIdPrefix: com.hilaytrivedi
   deploymentTarget:
-    macOS: "26.0"
+    macOS: "15.0"
   xcodeVersion: "26.3"
 settings:
   base:

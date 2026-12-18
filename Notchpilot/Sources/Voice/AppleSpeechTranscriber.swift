@@ -2,6 +2,8 @@ import AVFoundation
 import NotchpilotCore
 import Speech
 
+/// The fallback recogniser, built on macOS 26's SpeechAnalyzer. On older macOS it reports itself unsupported and
+/// dictation uses the on-device Parakeet model only.
 @MainActor
 final class AppleSpeechTranscriber: NotchpilotCore.SpeechTranscriber {
     private var locale: Locale?
@@ -18,6 +20,7 @@ final class AppleSpeechTranscriber: NotchpilotCore.SpeechTranscriber {
             guard status == .authorized else { throw VoiceAudioError.speechPermission }
         }
         try Task.checkCancellation()
+        guard #available(macOS 26, *) else { throw VoiceAudioError.unsupportedSpeech }
         guard Speech.SpeechTranscriber.isAvailable else { throw VoiceAudioError.unsupportedSpeech }
         self.vocabulary = vocabulary.map(\.term)
         if locale != nil { return }
@@ -36,7 +39,7 @@ final class AppleSpeechTranscriber: NotchpilotCore.SpeechTranscriber {
     }
 
     func transcribe(_ audio: SpeechAudio, partial: @escaping SpeechPartial) async throws -> String {
-        guard let locale else { throw VoiceAudioError.unsupportedSpeech }
+        guard #available(macOS 26, *), let locale else { throw VoiceAudioError.unsupportedSpeech }
         let transcriber = Speech.SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(

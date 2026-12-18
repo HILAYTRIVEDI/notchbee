@@ -2558,6 +2558,7 @@ extension T3Client {
             session.repository = project.map { Product.displayText($0.repositoryName) }
             session.branch = thread.branch ?? branchPath(id).flatMap { branches[$0] }
             session.workspacePath = thread.worktreePath ?? project?.workspaceRoot
+            session.worktree = thread.worktreePath.map { URL(filePath: $0).lastPathComponent }
             if let checkpoint = detail?.latestCheckpoint, checkpoint.status == "ready" {
                 session.diff = checkpoint.diff
             }

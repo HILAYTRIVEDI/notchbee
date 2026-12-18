@@ -215,6 +215,8 @@ public struct SessionSummary: Identifiable, Sendable, Equatable {
     public var branch: String?
     /// The folder the thread works in: its worktree when it has one, otherwise the project root.
     public var workspacePath: String?
+    /// The linked git worktree's folder name, when the session works in one. Tells two checkouts of a repo apart.
+    public var worktree: String?
     public var diff: SessionDiff?
     public var error: String?
     public var latestTurnEndedAt: Date?

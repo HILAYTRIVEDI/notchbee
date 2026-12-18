@@ -171,6 +171,9 @@ public struct ExternalAgentTracker: Sendable {
 
     public private(set) var sessions: [String: Session] = [:]
     private var sequence = 0
+    /// Finds the git checkout of an agent's folder, so its row and approvals show the repository, branch and
+    /// worktree. Replaceable in tests.
+    public var locate: @Sendable (String) -> GitLocation? = { GitLocation.resolve($0) }
 
     public init() {}
 
@@ -210,9 +213,17 @@ public struct ExternalAgentTracker: Sendable {
         session.lastEvent = now
         session.summary.lastActivity = now
         session.summary.updatedAt = now
-        if session.summary.workspacePath == nil, let cwd = signal.cwd {
+        let firstFolder = session.summary.workspacePath == nil
+        if firstFolder, let cwd = signal.cwd {
             session.summary.workspacePath = cwd
             session.summary.project = Self.folderName(cwd)
+        }
+        // The branch can change under a running agent: look again at the start of each turn and at each approval.
+        if let folder = session.summary.workspacePath, firstFolder || Self.refreshesGit(signal.event) {
+            let git = locate(folder)
+            session.summary.repository = git?.name
+            session.summary.branch = git?.branch
+            session.summary.worktree = git?.worktree
         }
         var events: [AppEvent] = []
         let stamp = Self.timestamp(now)
@@ -337,6 +348,13 @@ public struct ExternalAgentTracker: Sendable {
             if session.entries.count > Self.entryLimit { session.entries.removeFirst(session.entries.count - Self.entryLimit) }
         }
         events.append(.conversationEntry(sessionID: id, entry: entry))
+    }
+
+    private static func refreshesGit(_ event: ExternalAgentEvent) -> Bool {
+        switch event {
+        case .sessionStarted, .prompt, .permission, .stopped: true
+        default: false
+        }
     }
 
     private static func newSession(_ signal: ExternalAgentSignal, at now: Date) -> Session {
